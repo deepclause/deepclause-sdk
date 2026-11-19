@@ -15,6 +15,10 @@
       "types": "./dist/index.d.ts"
     },
     "./runtime-identity": "./dist/runtime-identity.json",
+    "./serve": {
+      "import": "./dist/serve/server.js",
+      "types": "./dist/serve/server.d.ts"
+    },
     "./work": {
       "import": "./dist/work/index.js",
       "types": "./dist/work/index.d.ts"
@@ -35,9 +39,11 @@
     "check:runtime": "node scripts/runtime-identity.mjs --check",
     "chmod:bins": "chmod +x dist/cli/index.js dist/cli/repl-bin.js",
     "copy:prolog": "mkdir -p dist/prolog-src && cp src/prolog-src/*.pl dist/prolog-src/",
-    "copy:assets": "mkdir -p dist/system/assets/docs && cp src/system/assets/docs/*.md dist/system/assets/docs/ && cp src/system/assets/model-database.json dist/system/assets/",
+    "copy:assets": "mkdir -p dist/system/assets/docs dist/serve/ui && cp src/system/assets/docs/*.md dist/system/assets/docs/ && cp src/system/assets/model-database.json dist/system/assets/ && cp src/serve/ui/* dist/serve/ui/",
     "test": "vitest run",
     "test:watch": "vitest",
+    "test:serve": "npm run build && vitest run tests/serve-*.test.ts",
+    "smoke:serve": "npm run build && node scripts/serve-smoke.mjs",
     "test:coverage": "vitest run --coverage",
     "lint": "eslint src --ext .ts",
     "clean": "rm -rf dist",
@@ -84,6 +90,8 @@
   "files": [
     "dist",
     "docs/images",
+    "docs/SERVE.md",
+    "docs/WORK_MODE.md",
     "src/prolog-src",
     "vendor/swipl-wasm/dist",
     "vendor/swipl-wasm/package.json",

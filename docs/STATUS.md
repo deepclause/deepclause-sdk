@@ -8,12 +8,17 @@ A snapshot of what DeepClause SDK is today.
   TypeScript authoring agent, `/goal <dml>` queries it, slash commands control it.
 - **`deepclause run <file>`** — one-shot execution of a `.dml`/`.zip` harness via
   `agent_main/N` or `--goal`.
+- **`deepclause serve <file>`** — Work-only HTTP host with multiple worker-owned
+  sessions, background process/log panels, traces, diagrams and a batched JSONL
+  journal. Private state defaults to `.pi/deepclause/serve`; restart-ready launch
+  metadata is recorded, but automatic/manual process restart is deferred. See
+  [Serve](./SERVE.md).
 - **`deepclause visualize <file> -g P/A`** — a Mermaid diagram of a harness skill.
 - **TypeScript SDK** — `createDeepClause` (embed the runtime), `createHarnessRepl`
   (embed the REPL), judge backends, the pi/env backend helpers.
 
 CLI commands: `init`, `login`, `logout`, `set-backend`, `set-model`, `show-model`,
-`list-models`, `image-models`, `run`, `repl`, `visualize`.
+`list-models`, `image-models`, `run`, `repl`, `serve`, `visualize`.
 
 ## Shared Work mode (TUI + web)
 

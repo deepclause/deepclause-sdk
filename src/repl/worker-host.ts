@@ -84,6 +84,7 @@ export class RemoteProcessHost implements ProcessBackend {
   private disposed = false;
   private requestCounter = 0;
   private readonly pending = new Map<number, PendingRpc>();
+  private readonly capabilityRequests = new Map<number, AbortController>();
   private cache: ProcessInfo[] = [];
   private nameIndex = new Map<string, Pid>();
   private refreshTimer?: ReturnType<typeof setInterval>;
@@ -114,6 +115,7 @@ export class RemoteProcessHost implements ProcessBackend {
       provider: this.session.providerId(),
       temperature: this.session.temperatureValue(),
       maxTokens: this.session.maxTokensValue(),
+      ...this.session.processRuntimeSettings(),
       toolPolicy: this.session.toolPolicyValue(),
       tools: this.session.toolDescriptors(),
     };
@@ -158,6 +160,12 @@ export class RemoteProcessHost implements ProcessBackend {
   }
 
   // ---- ProcessBackend -----------------------------------------------------
+
+  async trace(pid: Pid): Promise<import('../types.js').TraceEntry[]> {
+    const result = await this.request({ type: 'trace', requestId: 0, pid }) as { trace: import('../types.js').TraceEntry[]; error?: string };
+    if (result.error) throw new Error(result.error);
+    return result.trace;
+  }
 
   async spawn(goal: string, options: SpawnOptions = {}): Promise<Pid> {
     await this.beforeSpawn?.();
@@ -247,6 +255,7 @@ export class RemoteProcessHost implements ProcessBackend {
 
   async shutdown(): Promise<void> {
     if (this.disposed) return;
+    for (const controller of this.capabilityRequests.values()) controller.abort();
     if (this.refreshTimer) clearInterval(this.refreshTimer);
     // Post the dispose request before marking disposed, or `post` drops it.
     try {
@@ -282,6 +291,9 @@ export class RemoteProcessHost implements ProcessBackend {
       case 'stop_result':
         this.resolveRpc(message.requestId, message);
         break;
+      case 'trace_result':
+        this.resolveRpc(message.requestId, message);
+        break;
       case 'processes_result':
         this.cache = message.processes;
         this.rebuildNameIndex();
@@ -293,6 +305,9 @@ export class RemoteProcessHost implements ProcessBackend {
       case 'call_result':
         this.resolveRpc(message.requestId, message);
         break;
+      case 'cancel_need':
+        this.capabilityRequests.get(message.requestId)?.abort();
+        break;
       case 'need':
         void this.serviceNeed(message.requestId, message.kind, message.payload);
         break;
@@ -301,10 +316,22 @@ export class RemoteProcessHost implements ProcessBackend {
 
   private async serviceNeed(
     requestId: number,
-    kind: 'model' | 'tool' | 'input',
+    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel',
     payload: unknown,
   ): Promise<void> {
+    const controller = new AbortController();
+    this.capabilityRequests.set(requestId, controller);
     try {
+      if (kind === 'resolveModel') {
+        const result = await this.session.resolveProcessModel(payload as import('../types.js').ModelSpec);
+        this.post({ type: 'resolve', requestId, ok: true, result });
+        return;
+      }
+      if (kind === 'launch') {
+        await this.session.registerProcessLaunch(payload as import('./processes.js').ProcessLaunch);
+        this.post({ type: 'resolve', requestId, ok: true, result: null });
+        return;
+      }
       if (kind === 'model') {
         const data = payload as {
           messages: LLMBackendRequest['messages'];
@@ -319,6 +346,7 @@ export class RemoteProcessHost implements ProcessBackend {
           temperature: data.temperature,
           maxTokens: data.maxTokens,
           target: data.target,
+          signal: controller.signal,
           onText: (chunk) => this.post({ type: 'stream', requestId, kind: 'text', chunk }),
           onReasoning: (chunk) => this.post({ type: 'stream', requestId, kind: 'reasoning', chunk }),
         });
@@ -327,16 +355,16 @@ export class RemoteProcessHost implements ProcessBackend {
       }
       if (kind === 'tool') {
         const data = payload as { name: string; args: Record<string, unknown> };
-        const result = await this.session.runHostTool(data.name, data.args);
+        const result = await this.session.runHostTool(data.name, data.args, controller.signal);
         this.post({ type: 'resolve', requestId, ok: true, result });
         return;
       }
-      const data = payload as { prompt: string };
-      const answer = await this.session.requestHumanInput(data.prompt);
+      const data = payload as { prompt: string; choices?: string[] };
+      const answer = await this.session.requestHumanInput(data.prompt, data.choices, controller.signal);
       this.post({ type: 'resolve', requestId, ok: true, result: answer });
     } catch (error) {
       this.post({ type: 'resolve', requestId, ok: false, error: error instanceof Error ? error.message : String(error) });
-    }
+    } finally { this.capabilityRequests.delete(requestId); }
   }
 
   private request(message: MainToWorker): Promise<unknown> {
@@ -382,6 +410,7 @@ export class RemoteProcessHost implements ProcessBackend {
   }
 
   private failAll(error: Error): void {
+    for (const controller of this.capabilityRequests.values()) controller.abort();
     for (const rpc of this.pending.values()) rpc.reject(error);
     this.pending.clear();
   }

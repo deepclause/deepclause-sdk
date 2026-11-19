@@ -9,7 +9,7 @@ one-shot; the **TypeScript SDK** embeds the runtime.
 There is **no Markdown→DML compiler**. DML is authored directly (by you), and a
 harness is a normal, inspectable Prolog module.
 
-Three surfaces: **repl**, **run**, **SDK**.
+Four surfaces: **repl**, **run**, **serve**, **SDK**.
 
 ---
 
@@ -22,6 +22,7 @@ deepclause repl                 # interactive living-module REPL
 deepclause repl --session last  # resume recorded purpose/harness
 deepclause repl --mode work --harness example  # use a declared Work shell
 deepclause run skill.dml "arg"  # run one entry of a DML file / .zip bundle
+deepclause serve skill.dml      # Work-only HTTP host + bundled web UI (requires shell/1)
 deepclause visualize s.dml -g router/2 --presentation -o router.png
 ```
 
@@ -32,6 +33,11 @@ docs. Other commands: `set-model`, `show-model`, `list-models`, `set-backend`,
 `logout`.
 
 ---
+
+`serve` requires a validated Work shell and never exposes authoring/raw goals.
+Its multiple sessions and background processes survive browser disconnects;
+explicit close/shutdown stops them. State/journal default to `.pi/deepclause/serve/`.
+See `docs/SERVE.md` for security, process/trace/diagram APIs, and restart limitations.
 
 ## 2. The REPL: a living harness
 

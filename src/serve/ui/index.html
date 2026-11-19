@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>DeepClause Work</title><link rel="stylesheet" href="/style.css"></head>
+<body>
+<header><strong id="harness">DeepClause Work</strong><span id="identity"></span><span id="connection">Connecting…</span><button id="details">Details</button><button id="trace">Trace</button></header>
+<div id="warning" role="status"></div>
+<div id="layout"><aside><div class="section-head"><h2>Sessions</h2><button id="new-session">+ New</button></div><nav id="sessions"></nav><h2>Workflows</h2><div id="workflows"></div><h2>Assistant tools</h2><div id="tools"></div><p class="muted">Work only. Capabilities are defined by the served harness. Closing this tab does not stop execution.</p></aside>
+<main><div class="section-head"><h1 id="session-title">Work session</h1><button id="rename">Rename</button><button id="close-session">Close session</button></div>
+<div id="transcript" aria-live="polite"></div><div id="interactions"></div>
+<div class="actions"><button id="stop">Stop foreground</button><button id="resume">Resume suspension</button></div>
+<form id="chat"><label for="message">Message</label><div class="chat-row"><textarea id="message" rows="2" placeholder="Ask the Work assistant…" required></textarea><button type="submit">Send</button></div></form>
+<section id="process-section"><div class="section-head"><h2>Processes</h2><span id="process-summary"></span></div><div id="processes"></div><div id="process-inspector"></div></section>
+</main></div>
+<dialog id="modal"><div class="section-head"><h2 id="modal-title"></h2><button id="modal-close">Close</button></div><div id="modal-content"></div></dialog>
+<script type="module" src="/app.js"></script></body></html>

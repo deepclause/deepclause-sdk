@@ -683,6 +683,27 @@ deepclause run <file.dml> --trace t.json --usage u.json
 deepclause run <file.dml> --no-stream --no-events    # only outputs/answers
 ```
 
+## Serve a Work harness
+
+```bash
+deepclause serve writing.dml
+# Pure workflows without model credentials:
+deepclause serve writing.dml --backend env
+```
+
+Open the printed token-bearing URL for the bundled Work interface. One pinned,
+validated `shell/1` is served with multiple independent sessions, background
+processes and logs, forms/input, traces and model-generated diagrams. Switching
+sessions or disconnecting the browser does not stop execution. Host capabilities
+are disabled unless explicitly enabled. There is no Develop/raw-goal HTTP API.
+
+Serve state and its batched JSONL event journal live under
+`.pi/deepclause/serve/`; no legacy workspace initialization is required. Stable
+process/attempt IDs and saved launch definitions prepare for future restart;
+this version never automatically restarts a process. Work mode is not a sandbox
+or multi-tenant isolation. See [Serve](docs/SERVE.md) for configuration, API,
+security boundaries and limitations.
+
 ## Runtime and sandboxing
 
 **Engine.** DML is executed by **SWI-Prolog compiled to WebAssembly**

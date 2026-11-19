@@ -221,10 +221,13 @@ export async function executeWorkEntry(
   values: Record<string, unknown>,
   execute: (goal: string) => Promise<HarnessExecuteResult>,
   signal?: AbortSignal,
+  validateInputs?: (inputs: Record<string, WorkValue>) => Promise<void>,
 ): Promise<WorkResult> {
   try {
     if (signal?.aborted) return { ok: false, status: 'cancelled', outputs: {}, output: '', elapsedMs: 0, error: 'Workflow cancelled' };
-    const { goal } = workInvocation(entry, values);
+    const { goal, inputs } = workInvocation(entry, values);
+    await validateInputs?.(inputs);
+    if (signal?.aborted) return { ok: false, status: 'cancelled', outputs: {}, output: '', elapsedMs: 0, error: 'Workflow cancelled' };
     return workResult(entry, await execute(goal), signal);
   } catch (error) {
     return { ok: false, status: signal?.aborted ? 'cancelled' : 'failed', outputs: {}, output: '', elapsedMs: 0, error: (error as Error).message };

@@ -91,6 +91,8 @@ export interface HarnessToolController {
     /** Optional wall-clock bound for host-integrated execute workers (ms). */
     timeoutMs?: number,
   ): Promise<HarnessExecuteResult>;
+  /** Optional host boundary checks after typed decoding, before execution. */
+  validateWorkInputs?(entry: ShellWorkflow, inputs: Record<string, import('../work/index.js').WorkValue>): Promise<void>;
   /** Run a workflow goal in the top-level session so forms/input are available. */
   executeForeground(
     goal: string,
@@ -214,7 +216,7 @@ export function createWorkAgentTools(controller: HarnessToolController): Map<str
       parameters: workToolParameters(tool),
       execute: (args, context) => executeWorkEntry(tool, args,
         goal => controller.executeForeground(goal, 1, context?.signal, event => { if (event.type !== 'solution') context?.onEvent?.(event); }, 'full'),
-        context?.signal),
+        context?.signal, inputs => controller.validateWorkInputs?.(tool, inputs) ?? Promise.resolve()),
     });
   }
 
@@ -241,7 +243,7 @@ export function createWorkAgentTools(controller: HarnessToolController): Map<str
         const values = (args.inputs && typeof args.inputs === 'object' ? args.inputs : {}) as Record<string, unknown>;
         return executeWorkEntry(workflow, values,
           goal => controller.executeForeground(goal, 1, context?.signal, event => { if (event.type !== 'solution') context?.onEvent?.(event); }, 'full'),
-          context?.signal);
+          context?.signal, inputs => controller.validateWorkInputs?.(workflow, inputs) ?? Promise.resolve());
       },
     });
   }

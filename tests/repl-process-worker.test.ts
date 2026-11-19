@@ -104,6 +104,7 @@ function stubSession(log: { tools: string[]; models: number; inputs: string[] })
     providerId: () => 'openai',
     temperatureValue: () => 0.7,
     maxTokensValue: () => 1024,
+    processRuntimeSettings: () => ({}),
     toolPolicyValue: () => null,
     toolDescriptors: () => [{ name: 'bash', description: 'run', parameters: {} }],
     completeModelRequest: async () => {
