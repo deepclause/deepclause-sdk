@@ -99,3 +99,31 @@ no journal indexing/rotation/per-event fsync. A stale ownership lock requires
 operator verification/removal after a crash. Hard process preemption can interrupt
 its session siblings and is disclosed. Existing unrelated judge/runtime changes
 were preserved; no provider keys, release or push were performed.
+
+## Follow-up: web branding, host tools and bind options
+
+Addressed the requested UI/runtime refinements:
+
+- Copied the actual `deepclause-web` core/Work CSS, logo/mark, Manrope and IBM Plex
+  Mono fonts (with licenses), and reused its icon geometry. Serve-specific styling
+  adds a full-height conversation, responsive sidebar/process drawers, session
+  activity, richer workflow results, safe Markdown/code blocks, styled dialogs,
+  draft preservation, and accessible controls. No browser runtime/HTML bridge was
+  copied. Markdown uses marked + DOMPurify with a narrow typography allowlist.
+- Bash is now registered by default in serve for DML and child processes.
+  `host_tools: [bash]` additionally requests it for the Work assistant. Registration,
+  declaration and SDK tool policy are all required; the original execution/approval
+  wrapper receives the call signal, and policy revocation is checked at invocation.
+  `--no-tools` is the explicit opt-out; `--tools bash` remains available.
+- Confirmed/documented `--host`/`--port`, improved CLI help/listening diagnostics,
+  and tested a distinct bound IP with public-origin validation. Non-loopback
+  authentication/origin requirements are deliberately preserved.
+
+Validation: **21 serve tests**, **13 focused Work tests**, and the expanded real
+Chrome smoke passed (branding/assets, streamed Markdown without duplication or
+executable HTML, workflows, processes/logs, root/process traces, diagrams, sessions,
+and desktop/mobile navigation). Desktop/mobile screenshots were visually inspected.
+Full suite: **1,145 passed, 1 expected fail, 26 skipped** across **134 passing files
+and 2 skipped files**. Build, runtime identity, package contents and whitespace
+checks passed; packaged assets include fonts, branding, CSS, browser ESM and licenses.
+Existing unrelated working-tree edits remain outside this follow-up.

@@ -17,7 +17,7 @@ export function registerServeCommand(program: Command): void {
     .option('--harness <name>', 'Committed harness in .pi/deepclause/repl')
     .option('--workspace <path>', 'Workspace root', '.')
     .option('--state-dir <path>', 'Workspace-relative private serve state', '.pi/deepclause/serve')
-    .option('--host <host>', 'Bind address', '127.0.0.1')
+    .option('--host <host>', 'Bind IP or hostname (use 0.0.0.0 for all IPv4 interfaces)', '127.0.0.1')
     .option('--port <port>', 'HTTP port', '8080')
     .option('--public-url <url>', 'Expected external origin (required for non-loopback exposure)')
     .option('--token-env <name>', 'Read bearer token from this environment variable')
@@ -25,8 +25,9 @@ export function registerServeCommand(program: Command): void {
     .option('--backend <kind>', 'Model backend (pi|env)', 'pi')
     .option('--model <model>', 'Model selection (pi provider/model or env provider:model)')
     .option('--thinking <level>', 'pi reasoning level')
-    .option('--tools <names>', 'Explicit host capabilities (bash); none by default')
-    .option('--sandbox', 'Use AgentVM for explicitly enabled bash')
+    .option('--tools <names>', 'Host capabilities (comma-separated; bash by default)')
+    .option('--no-tools', 'Disable all host capabilities, including bash')
+    .option('--sandbox', 'Use AgentVM for bash')
     .option('--require-sandbox', 'Fail unless the shell backend is sandboxed')
     .option('--max-sessions <count>', 'Maximum live sessions', positive, 8)
     .option('--operation-timeout <ms>', 'Foreground wall-clock limit', positive, 600000)
@@ -36,7 +37,7 @@ export function registerServeCommand(program: Command): void {
         if (!['pi', 'env'].includes(args.backend)) throw new Error('--backend must be pi or env');
         if (args.thinking && !(THINKING_LEVELS as readonly string[]).includes(args.thinking)) throw new Error('Invalid --thinking level');
         const port = Number(args.port); if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
-        const tools = args.tools ? String(args.tools).split(',').filter(Boolean) : [];
+        const tools = args.tools === false ? [] : typeof args.tools === 'string' ? args.tools.split(',').map(name => name.trim()).filter(Boolean) : ['bash'];
         if (tools.some((name: string) => name !== 'bash')) throw new Error('Only bash is a supported host capability');
         const workspace = await fs.realpath(path.resolve(args.workspace));
         // Runtime limits only. Never load the standalone CLI's legacy config path.
@@ -71,7 +72,7 @@ export function registerServeCommand(program: Command): void {
           providerConcurrency: policy.providerConcurrency, compaction: policy.compaction,
           onDiagnostic: message => process.stderr.write(`[serve] ${message}\n`),
         });
-        process.stdout.write(`DeepClause Work server: ${serve.url}/#token=${encodeURIComponent(serve.token)}\nState: ${serve.stateDir}\nTrusted users only. Work mode is not a sandbox. Host capabilities: ${tools.join(', ') || 'none'}.\n`);
+        process.stdout.write(`DeepClause Work server: ${serve.url}/#token=${encodeURIComponent(serve.token)}\nListening: ${args.host}:${serve.address.port}\nState: ${serve.stateDir}\nTrusted users only. Work mode is not a sandbox. Host capabilities: ${tools.join(', ') || 'none'}.\n`);
         let shuttingDown = false;
         const shutdown = () => { if (shuttingDown) return; shuttingDown = true; void serve.close().catch(error => { process.stderr.write(String(error) + '\n'); process.exitCode = 1; }); };
         process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);

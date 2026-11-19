@@ -1,7 +1,9 @@
 # Serve a Work harness over HTTP
 
 `deepclause serve` hosts **one validated Work harness**, with multiple independent
-server-owned conversations and a bundled web interface. It never exposes Develop,
+server-owned conversations and a bundled web interface. The client reuses the
+DeepClause web project's warm-grey/teal theme, logo, Work navigation and fonts;
+it adds responsive navigation/process drawers and safe Markdown/code rendering. It never exposes Develop,
 arbitrary goals, compilation, or a remote file editor.
 
 ## Quick start
@@ -152,7 +154,9 @@ contains references rather than large SVG payloads. The UI displays SVG as an
 image and offers Mermaid source. These are model-generated
 explanations, not exact execution traces. No executable HTML miniapp bridge exists.
 
-The UI renders output as safe text, rather than running model-authored HTML. File
+The UI renders sanitized Markdown with the same marked/DOMPurify stack as
+DeepClause web. Code fences remain code; HTML applications, scripts, remote media
+embeds and the `dc.call`/workspace bridges are never enabled. File
 inputs are existing workspace-relative files, with real-path/symlink containment
 checks for manual workflows and assistant-declared tools. Upload/download and
 filesystem browsing are not part of this version.
@@ -239,11 +243,23 @@ principal. A bearer token is not tenant isolation. Sessions have independent run
 state, but share workspace files. Concurrent filesystem side effects require
 harness-level coordination. No distributed writer leases are implemented.
 
-Host capabilities are disabled by default. Explicitly enable bash only when needed:
+**Bash is enabled by default in serve.** Existing DML `exec(bash(...), Result)`
+and background processes can use it without another flag. To expose bash directly
+to the Work assistant, declare `host_tools: [bash]` in `shell/1`. Both declaration
+and host registration are required; undeclared tools are not exposed to the model.
+The original host tool/approval wrapper, cancellation signal and SDK tool policy
+are preserved. This does not expose arbitrary DML/authoring tools.
 
 ```bash
-deepclause serve writing.dml --tools bash --sandbox --require-sandbox
+deepclause serve writing.dml --no-tools               # disable host capabilities
+deepclause serve writing.dml --tools bash             # explicit selection
+deepclause serve writing.dml --sandbox --require-sandbox
 ```
+
+Only the supported `bash` capability is registered. The sidebar reports whether
+it is available to DML only, to the assistant as well, or disabled by the host.
+Without a sandbox, bash executes as your user account. Only serve trusted harnesses
+to trusted users; use `--no-tools` when shell access is not needed.
 
 Work mode and worker isolation are not a security sandbox. `--require-sandbox`
 fails if the effective shell boundary is unavailable. Native/workspace operations
@@ -258,6 +274,30 @@ export DC_SERVE_TOKEN='a-long-random-secret-at-least-24-characters'
 deepclause serve writing.dml --host 0.0.0.0 \
   --public-url https://work.example.com --token-env DC_SERVE_TOKEN
 ```
+
+### Binding to a specific address or LAN
+
+`--host` and `--port` control the listening socket independently of the expected
+browser origin. Defaults: `--host 127.0.0.1 --port 8080`.
+
+```bash
+# Another local port:
+deepclause serve writing.dml --host 127.0.0.1 --port 9090
+# IPv6 loopback:
+deepclause serve writing.dml --host ::1 --port 9090
+
+# All IPv4 interfaces; replace the example LAN IP with this machine's address:
+export DC_SERVE_TOKEN="$(openssl rand -hex 32)"
+deepclause serve writing.dml --host 0.0.0.0 --port 9090 \
+  --public-url http://192.168.1.50:9090 --token-env DC_SERVE_TOKEN
+```
+
+Use a specific interface IP instead of `0.0.0.0` to bind only that interface.
+Open the printed public URL; `0.0.0.0` is a bind address, not a browser destination.
+Non-loopback bindings still require an explicit token and public origin to prevent
+accidental unauthenticated exposure/DNS rebinding. Plain HTTP exposes the token to
+the network: use it only on a trusted LAN, or use HTTPS via a reverse proxy.
+The CLI prints the actual listening address/port separately from the public URL.
 
 Use a TLS reverse proxy that preserves the public Host, disables buffering for
 SSE, and allows long-lived event responses. Host/Origin checks are exact. No provider

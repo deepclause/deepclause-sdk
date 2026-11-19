@@ -88,6 +88,14 @@ last arguments are not guessed to be outputs. Old shell syntax is still decoded,
 but legacy `args` is input data only. Add explicit outputs when migrating it.
 `host_tools: [execute]` is obsolete/ignored with a diagnostic.
 
+`host_tools: [bash]` explicitly requests the host's bash tool for the Work
+assistant. It is supplied only if that capability is registered AND allowed by
+host policy, using the same approval/execution wrapper and cancellation signal.
+No other host registry entries are implicitly exported. Bash is a powerful host
+capability, not a sandbox: only grant it to trusted harnesses/users. `serve`
+registers bash by default; `--no-tools` disables it. DML workflows can use
+`exec(bash(...), Result)` independently of whether bash is exposed to the assistant.
+
 ## Types, execution and outcomes
 
 Supported Work boundary types are `string`, `integer`, `number`, `boolean`, `file`.

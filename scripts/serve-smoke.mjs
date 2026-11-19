@@ -22,7 +22,12 @@ _{name:"Uppercase",goal:"uppercase",inputs:[_{name:"Text",type:string}],outputs:
 _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
 ]}).`);
   serve = await startServe({ workspace, file: 'example.dml', port: 0, model: 'smoke', provider: 'openai', backend: {
-    complete: async request => ({ text: request.messages.some(message => message.content.includes('Mermaid')) ? '```mermaid\nflowchart TD\nA[Start] --> B[Done]\n```' : 'Hello browser', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }),
+    complete: async request => {
+      const diagram = request.messages.some(message => message.content.includes('Mermaid'));
+      const text = diagram ? '```mermaid\nflowchart TD\nA[Start] --> B[Done]\n```' : '## Hello browser\n\n**Ready** to work.\n\n```html\n<button onclick="window.__unsafe=true">Example only</button>\n```\n\n<script>window.__unsafe=true</script><img src=x onerror="window.__unsafe=true"><iframe srcdoc="unsafe"></iframe>';
+      request.onText?.(text);
+      return { text, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+    },
   } });
   chrome = spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   let errors = ''; chrome.stderr.on('data', chunk => { errors = (errors + chunk).slice(-10000); });
@@ -49,13 +54,21 @@ _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
     return result.result.value;
   };
   await call('Runtime.enable');
+  await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: `${serve.url}/#token=${serve.token}` });
   await wait(() => evaluate(`document.querySelectorAll('#sessions button').length`), count => count === 1, 'initial Work session');
+  await wait(() => evaluate(`document.querySelector('.brand-mark').naturalWidth > 0 && document.querySelector('#host-tools').textContent.includes('bash')`), Boolean, 'branding assets and bash capability');
+  await evaluate(`document.fonts.ready`);
+  if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT, Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await evaluate(`document.querySelector('#workflows .entry button').click()`);
   await wait(() => evaluate(`document.querySelector('#modal .workflow-form textarea') !== null`), Boolean, 'workflow dialog');
   await evaluate(`document.querySelector('#modal textarea').value='smoke'; document.querySelector('#modal form').requestSubmit()`);
   await wait(() => evaluate(`document.querySelector('#transcript').textContent`), text => text?.includes('SMOKE'), 'typed workflow result');
   await wait(() => evaluate(`!document.querySelectorAll('#workflows .entry')[1].querySelector('button').disabled`), Boolean, 'foreground operation cleanup');
+  await evaluate(`document.querySelector('#message').value='Show me a formatted answer'; document.querySelector('#chat').requestSubmit()`);
+  await wait(() => evaluate(`document.querySelector('#transcript .markdown h2')?.textContent`), text => text === 'Hello browser', 'safe Markdown response');
+  await wait(() => evaluate(`!document.querySelectorAll('#workflows .entry')[1].querySelector('button').disabled`), Boolean, 'chat cleanup');
+  if (!(await evaluate(`document.querySelectorAll('#transcript .markdown h2').length === 1 && !window.__unsafe && !document.querySelector('#transcript script, #transcript iframe, #transcript img, #transcript [onclick]')`))) throw new Error('Markdown was duplicated or executable HTML escaped sanitization');
   await evaluate(`document.querySelectorAll('#workflows .entry')[1].querySelector('button').click()`);
   await wait(() => evaluate(`document.querySelector('#modal').open`), Boolean, 'launch dialog');
   await evaluate(`document.querySelector('#modal form').requestSubmit()`);
@@ -64,6 +77,8 @@ _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
   await wait(() => evaluate(`document.querySelector('#process-inspector').textContent`), text => text?.includes('background-start'), 'process logs');
   await evaluate(`document.querySelector('#trace').click()`);
   await wait(() => evaluate(`document.querySelectorAll('.trace-entry').length`), count => count > 0, 'execution trace');
+  await evaluate(`document.querySelector('#modal-close').click(); [...document.querySelectorAll('.process-row button')].find(button => button.textContent.includes('Trace')).click()`);
+  await wait(() => evaluate(`document.querySelectorAll('.trace-entry').length`), count => count > 0, 'process execution trace');
   await evaluate(`document.querySelector('#modal-close').click(); document.querySelector('#workflows .entry button:nth-child(2)').click()`);
   await wait(() => evaluate(`document.querySelector('.diagram-image') !== null`), Boolean, 'model-generated diagram');
   await evaluate(`document.querySelector('#modal-close').click(); document.querySelector('#new-session').click()`);
@@ -71,8 +86,17 @@ _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
   await wait(() => evaluate(`document.querySelectorAll('.process-row').length`), count => count === 0, 'independent session state');
   await evaluate(`document.querySelector('#sessions button').click()`);
   await wait(() => evaluate(`document.querySelectorAll('.process-row').length`), count => count > 0, 'switch back to live background process');
+  if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT.replace(/\.png$/, '-work.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await evaluate(`document.querySelector('#dock-close').click(); document.querySelector('#sidebar-toggle').click()`);
+  await wait(() => evaluate(`!document.querySelector('#sidebar').inert && document.querySelector('#sidebar').getBoundingClientRect().left >= -1`), Boolean, 'mobile navigation drawer');
+  await evaluate(`document.querySelector('#sessions button').click(); document.querySelector('#process-toggle').click()`);
+  await wait(() => evaluate(`!document.querySelector('#process-section').inert && document.querySelector('#process-section').getBoundingClientRect().right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth`), Boolean, 'mobile process panel without horizontal overflow');
+  await evaluate(`document.querySelector('#dock-close').click()`);
+  await wait(() => evaluate(`document.querySelector('#sidebar').getBoundingClientRect().right <= 1 && getComputedStyle(document.querySelector('#process-section')).display === 'none'`), Boolean, 'mobile panels fully dismissed');
+  if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT.replace(/\.png$/, '-mobile.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   if (browserErrors.length) throw new Error('Browser exceptions: ' + browserErrors.join(', '));
-  console.log('Serve browser smoke passed: workflow, process/logs, trace, diagram, multiple sessions.');
+  console.log('Serve browser smoke passed: branding, safe Markdown/streaming, workflow, process/logs, root/process traces, diagram, multiple sessions, mobile drawers.');
 } finally {
   socket?.close();
   chrome?.kill('SIGKILL');

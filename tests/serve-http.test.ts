@@ -90,6 +90,39 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
     expect((await request(`sessions/${other}`)).value.state).toBe('ready');
   }, 60000);
 
+  it('enables real bash for DML, children and explicitly declared assistant host tools, with an opt-out', async () => {
+    let calls = 0;
+    const source = SOURCE.replace('host_tools:[]', 'host_tools:[bash]')
+      .replace('uppercase(Text, Upper) :- string_upper(Text, Upper).', 'uppercase(Text, Upper) :- string_upper(Text, Upper). shell_command(Text) :- exec(bash(command:"printf manual-bash"), R), get_dict(stdout,R,Text).')
+      .replace('background :- output("background-start"), receive(_).', 'background :- exec(bash(command:"printf background-bash > background.txt"),_), output("background-start"), receive(_).')
+      .replace('_{name:"Uppercase",goal:', '_{name:"Shell",goal:"shell_command",inputs:[],outputs:[_{name:"Text",type:string}]}, _{name:"Uppercase",goal:');
+    const { request, id, workspace } = await setup({ backend: { complete: async request => {
+      expect(request.tools?.some(tool => tool.name === 'bash')).toBe(true);
+      expect(request.tools?.some(tool => ['define', 'execute', 'reference'].includes(tool.name))).toBe(false);
+      return ++calls === 1 ? { text: '', toolCalls: [{ id: 'bash-call', name: 'bash', arguments: { command: 'printf assistant-bash > assistant.txt' } }] } : { text: 'Bash completed.' };
+    } } }, source);
+    expect((await request('harness')).value.capabilities.tools).toEqual(['bash']);
+    await request(`sessions/${id}/operations`, { kind: 'workflow', name: 'Shell', inputs: {} });
+    await until(() => request(`sessions/${id}`), result => !result.value.operation);
+    const events = (await request(`events/history?sessionId=${id}`)).value.events;
+    expect(events.find((event: any) => event.payload.type === 'workflow_result').payload.workflow.result).toMatchObject({ ok: true, outputs: { Text: 'manual-bash' } });
+    expect(calls).toBe(0);
+    await request(`sessions/${id}/operations`, { kind: 'workflow', name: 'Launch', inputs: {} });
+    await until(() => fs.readFile(path.join(workspace, 'background.txt'), 'utf8').catch(() => ''), text => text === 'background-bash');
+    await until(() => request(`sessions/${id}`), result => !result.value.operation);
+    await request(`sessions/${id}/operations`, { kind: 'chat', text: 'Run bash.' });
+    await until(() => request(`sessions/${id}`), result => !result.value.operation);
+    expect(await fs.readFile(path.join(workspace, 'assistant.txt'), 'utf8')).toBe('assistant-bash'); expect(calls).toBe(2);
+    const disabled = await setup({ tools: [], backend: { complete: async request => { expect(request.tools?.some(tool => tool.name === 'bash')).toBe(false); return { text: 'Bash unavailable.' }; } } }, source);
+    expect((await disabled.request('harness')).value.capabilities.tools).toEqual([]);
+    await disabled.request(`sessions/${disabled.id}/operations`, { kind: 'workflow', name: 'Shell', inputs: {} });
+    await until(() => disabled.request(`sessions/${disabled.id}`), result => !result.value.operation);
+    const disabledEvents = (await disabled.request(`events/history?sessionId=${disabled.id}`)).value.events;
+    expect(disabledEvents.find((event: any) => event.payload.type === 'workflow_result').payload.workflow.result.ok).toBe(false);
+    await disabled.request(`sessions/${disabled.id}/operations`, { kind: 'chat', text: 'Run bash.' });
+    await until(() => disabled.request(`sessions/${disabled.id}`), result => !result.value.operation);
+  }, 60000);
+
   it('attributes process model usage and propagates process cancellation to model requests', async () => {
     let abortObserved = false;
     let modelStarted = false;
@@ -199,6 +232,19 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
     const history = (await request(`events/history?sessionId=${id}`)).value.events;
     expect(history.find((event: any) => event.payload.type === 'workflow_result').payload.workflow.result).toMatchObject({ ok: false, status: 'failed' });
     expect(JSON.stringify(history)).toContain('symlink'); expect(JSON.stringify(history)).not.toContain('never read');
+  }, 40000);
+
+  it('binds a distinct IP and port while validating the configured public origin', async () => {
+    const workspace = await fs.mkdtemp(path.join(os.tmpdir(), 'dc-serve-bind-')); directories.push(workspace);
+    await fs.writeFile(path.join(workspace, 'harness.dml'), SOURCE);
+    const serve = await startServe({ workspace, file: 'harness.dml', host: '127.0.0.2', port: 0, publicUrl: 'http://work.example.test:9091', token: 'test-binding-secret-'.repeat(3), model: 'test', provider: 'openai', backend: { complete: async () => ({ text: '' }) } }); resources.push(serve);
+    expect(serve.address.address).toBe('127.0.0.2'); expect(serve.address.port).toBeGreaterThan(0);
+    const result = await new Promise<{ status?: number; body: any }>((resolve, reject) => {
+      http.get({ hostname: serve.address.address, port: serve.address.port, path: '/api/harness', headers: { host: 'work.example.test:9091', origin: 'http://work.example.test:9091', authorization: `Bearer ${serve.token}` } }, response => {
+        let text = ''; response.on('data', chunk => { text += chunk; }); response.on('end', () => resolve({ status: response.statusCode, body: JSON.parse(text) }));
+      }).on('error', reject);
+    });
+    expect(result.status).toBe(200); expect(result.body.harness).toBe('harness');
   }, 40000);
 
   it('rejects empty/weak tokens, non-loopback defaults and invalid redaction patterns before launch', async () => {

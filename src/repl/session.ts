@@ -2225,7 +2225,7 @@ export class DMLSession {
   private async getHarnessAgent(): Promise<HarnessAgent> {
     if (this.harnessAgent) return this.harnessAgent;
     const authoringTools = this.purpose === 'work'
-      ? createWorkAgentTools(this)
+      ? createWorkAgentTools(this, this.tools, this.toolPolicy)
       : createHarnessTools(this);
     const allowed = this.purpose !== 'work' && this.openOptions.authoringToolNames
       ? new Set(this.openOptions.authoringToolNames)

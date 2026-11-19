@@ -694,8 +694,12 @@ deepclause serve writing.dml --backend env
 Open the printed token-bearing URL for the bundled Work interface. One pinned,
 validated `shell/1` is served with multiple independent sessions, background
 processes and logs, forms/input, traces and model-generated diagrams. Switching
-sessions or disconnecting the browser does not stop execution. Host capabilities
-are disabled unless explicitly enabled. There is no Develop/raw-goal HTTP API.
+sessions or disconnecting the browser does not stop execution. The UI reuses
+DeepClause web branding, styling and safe Markdown rendering. Bash is enabled for
+DML by default (`--no-tools` disables it); `host_tools: [bash]` explicitly exposes
+it to the Work assistant. There is no Develop/raw-goal HTTP API. Use `--host` and
+`--port` to select the listening interface; network exposure requires a token and
+`--public-url`.
 
 Serve state and its batched JSONL event journal live under
 `.pi/deepclause/serve/`; no legacy workspace initialization is required. Stable

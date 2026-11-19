@@ -196,13 +196,13 @@ export async function startServe(options: ServeOptions) {
       if (!head?.module) throw new Error(`No committed harness '${harness}' in .pi/deepclause/repl. Supply a DML file explicitly.`);
       source = head.module;
     }
-    runtimeOptions = { ...options, workspace, stateDir, harness, source, backend };
+    runtimeOptions = { ...options, workspace, stateDir, harness, source, backend, tools: options.tools ?? ['bash'] };
     const initial = await newSession();
     runtimeOptions = { ...runtimeOptions, source: undefined, snapshot: initial.spec.snapshot };
     const shell = initial.spec.shell!;
     const publicSpec = { harness, hash: initial.spec.hash, version: initial.spec.version, model: options.model, provider: options.provider,
-      shell: { kind: shell.kind, welcome: shell.welcome, workflows: shell.workflows, tools: shell.tools },
-      capabilities: { tools: options.tools ?? [], sandbox: initial.executionEnvironment?.sandboxed ?? false, executionBackend: initial.executionEnvironment?.kind, trustedUsersOnly: true },
+      shell: { kind: shell.kind, welcome: shell.welcome, workflows: shell.workflows, tools: shell.tools, hostTools: shell.hostTools },
+      capabilities: { tools: runtimeOptions.tools, sandbox: initial.executionEnvironment?.sandboxed ?? false, executionBackend: initial.executionEnvironment?.kind, trustedUsersOnly: true },
     };
     server = http.createServer((request, response) => {
       void handle(request, response).catch(error => {
@@ -226,7 +226,14 @@ export async function startServe(options: ServeOptions) {
       const method = request.method;
       if (route[0] !== 'api') {
         if (method !== 'GET' && method !== 'HEAD') fail(405, 'Method not allowed');
-        const assets: Record<string, [string, string]> = { '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'], '/style.css': ['style.css', 'text/css'] };
+        const assets: Record<string, [string, string]> = {
+          '/': ['index.html', 'text/html'], '/app.js': ['app.js', 'text/javascript'],
+          '/icons.js': ['icons.js', 'text/javascript'], '/markdown.js': ['markdown.js', 'text/javascript'],
+          '/marked.js': ['marked.js', 'text/javascript'], '/purify.js': ['purify.js', 'text/javascript'],
+          '/style.css': ['style.css', 'text/css'], '/web.css': ['web.css', 'text/css'], '/web-work.css': ['web-work.css', 'text/css'],
+          '/deepclause-logo.png': ['deepclause-logo.png', 'image/png'], '/deepclause-mark.svg': ['deepclause-mark.svg', 'image/svg+xml'],
+          '/manrope-latin.woff2': ['manrope-latin.woff2', 'font/woff2'], '/ibm-plex-mono-latin.woff2': ['ibm-plex-mono-latin.woff2', 'font/woff2'],
+        };
         const asset = assets[url.pathname]; if (!asset) fail(404, 'Not found');
         response.writeHead(200, { 'content-type': `${asset[1]}; charset=utf-8`, 'cache-control': 'no-cache' });
         response.end(method === 'HEAD' ? undefined : await fs.readFile(new URL(`./ui/${asset[0]}`, import.meta.url))); return;

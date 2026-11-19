@@ -1,7 +1,14 @@
-// Work-only client. All harness/model/runtime policy remains on the server.
+// Work-only client. Runtime policy stays on the server; no executable HTML bridge.
+import { icon, decorate } from '/icons.js';
+import { markdown } from '/markdown.js';
 const $ = selector => document.querySelector(selector);
 const el = (tag, text, className) => { const node = document.createElement(tag); if (text !== undefined) node.textContent = text; if (className) node.className = className; return node; };
-const button = (text, action) => { const node = el('button', text); node.type = 'button'; node.onclick = () => Promise.resolve(action()).catch(showError); return node; };
+const button = (text, action, glyph, className = 'btn') => {
+  const node = el('button', undefined, className); node.type = 'button';
+  if (glyph) node.append(icon(glyph)); if (text) node.append(document.createTextNode(text));
+  node.onclick = () => Promise.resolve().then(action).catch(showError); return node;
+};
+decorate();
 const tokenFromUrl = new URLSearchParams(location.hash.slice(1)).get('token');
 if (tokenFromUrl) { sessionStorage.setItem('dc-serve-token', tokenFromUrl); history.replaceState(null, '', location.pathname); }
 let token = sessionStorage.getItem('dc-serve-token') || '';
@@ -21,11 +28,43 @@ const scrollPositions = new Map();
 let restoreScroll = false;
 let refreshTimer;
 const seen = new Set();
-function showError(error) { $('#warning').textContent = String(error.message || error); }
+let sending = false;
+let sessionKey = '';
+let transcriptKey = '';
+let processKey = '';
+let frame;
+let dockOpen = innerWidth > 960 && localStorage.getItem('dc-serve-dock') === 'true';
+const announcedProcesses = new Set();
+function showError(error) {
+  const text = String(error?.message || error);
+  $('#warning').textContent = text; $('#warning-bar').hidden = false;
+  if ($('#modal').open) { $('#modal-error').textContent = text; $('#modal-error').hidden = false; }
+}
+function toggleNav(open = !$('#layout').classList.contains('nav-open')) {
+  $('#layout').classList.toggle('nav-open', open); $('#sidebar-toggle').setAttribute('aria-expanded', String(open));
+  if (open && innerWidth <= 960) toggleDock(false);
+  syncPanels();
+}
+function toggleDock(open = !dockOpen) {
+  dockOpen = open; localStorage.setItem('dc-serve-dock', String(open));
+  $('#layout').classList.toggle('dock-open', open); $('#process-toggle').setAttribute('aria-expanded', String(open));
+  if (open && innerWidth <= 960) { $('#layout').classList.remove('nav-open'); $('#sidebar-toggle').setAttribute('aria-expanded', 'false'); }
+  syncPanels();
+}
+function syncPanels() {
+  const mobile = innerWidth <= 960; const nav = $('#layout').classList.contains('nav-open');
+  $('#sidebar').inert = mobile && !nav; $('#process-section').inert = !dockOpen;
+  $('#layout > main').inert = mobile && (nav || dockOpen);
+  $('#pane-backdrop').hidden = !(mobile && (nav || dockOpen));
+}
+function scheduleDraw() {
+  if (frame) return;
+  frame = requestAnimationFrame(() => { frame = undefined; renderTranscript(); renderLogs(); });
+}
 async function api(url, body, method = body === undefined ? 'GET' : 'POST') {
   const response = await fetch('/api/' + url, { method, headers: { Authorization: 'Bearer ' + token, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const result = await response.json();
-  if (!response.ok) throw new Error(result.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(result.error || response.statusText), { status: response.status });
   return result;
 }
 const current = () => sessions.find(session => session.id === selected);
@@ -47,7 +86,7 @@ function accept(event, redraw = true) {
   }
   if (redraw && event.kind === 'diagram_finished' && event.sessionId === selected && diagramJob?.id === event.operationId) { diagramJob = undefined; void showDiagram(event.payload).catch(showError); }
   if (redraw && event.kind === 'diagram_failed' && event.sessionId === selected && diagramJob?.id === event.operationId) { diagramJob = undefined; showError(event.payload.error); }
-  if (redraw && event.sessionId === selected) { renderTranscript(); renderLogs(); }
+  if (redraw && event.sessionId === selected) scheduleDraw();
   if (redraw && !['runtime', 'process_event', 'usage'].includes(event.kind)) scheduleRefresh();
 }
 async function loadHistory(sessionId, before = 0) {
@@ -62,55 +101,110 @@ async function loadHistory(sessionId, before = 0) {
 async function selectSession(id) {
   const message = $('#message');
   if (selected) { drafts.set(selected, message.value); scrollPositions.set(selected, $('#transcript').scrollTop); }
-  selected = id; restoreScroll = true; sessionStorage.setItem('dc-serve-session', id); message.value = drafts.get(id) || '';
+  selected = id; restoreScroll = true; transcriptKey = ''; processKey = ''; toggleNav(false);
+  sessionStorage.setItem('dc-serve-session', id); message.value = drafts.get(id) || '';
   if (!loadedSessions.has(id)) { await loadHistory(id); loadedSessions.add(id); }
   await refresh();
 }
+const terminal = state => ['done', 'crashed', 'killed', 'interrupted'].includes(state);
+function sessionState(session) {
+  if (session.state === 'interrupted') return 'Interrupted';
+  if (session.state !== 'ready') return 'History';
+  if (session.inputs.length || session.forms.length) return 'Input needed';
+  if (session.suspended) return 'Suspended';
+  return session.operation ? 'Working' : 'Ready';
+}
+function sidebarItem(title, subtitle, glyph) {
+  const copy = el('span', undefined, 'work-side-copy'); copy.append(el('span', title, 'work-side-name'), el('span', subtitle, 'work-side-meta'));
+  const mark = el('span', undefined, 'work-side-icon'); mark.append(icon(glyph));
+  return [mark, copy];
+}
 function render() {
   const session = current();
-  $('#sessions').replaceChildren(...sessions.map(item => {
-    const liveCount = item.processes.filter(process => !['done', 'crashed', 'killed'].includes(process.state)).length;
-    return Object.assign(button(`${item.title}\n${item.operation ? 'Working · ' : ''}${liveCount} processes${item.inputs.length || item.forms.length ? ' · Input needed' : ''} · ${item.state}`, () => selectSession(item.id)), { className: 'session' + (item.id === selected ? ' selected' : '') });
-  }));
+  const key = JSON.stringify([selected, sessions.map(item => [item.id, item.title, sessionState(item), item.processes.filter(process => !terminal(process.state)).length])]);
+  if (key !== sessionKey) {
+    sessionKey = key;
+    $('#sessions').replaceChildren(...sessions.map(item => {
+      const liveCount = item.processes.filter(process => !terminal(process.state)).length;
+      const state = sessionState(item);
+      const node = button('', () => selectSession(item.id), undefined, 'session work-side-item' + (item.id === selected ? ' active' : ''));
+      node.append(...sidebarItem(item.title, `${state}${liveCount ? ` · ${liveCount} active process${liveCount === 1 ? '' : 'es'}` : ''}`, 'chat'));
+      node.setAttribute('aria-current', item.id === selected ? 'true' : 'false');
+      const dot = el('span', undefined, `work-side-status ${state === 'Working' ? 'busy' : state === 'Input needed' ? 'waiting' : state === 'Interrupted' ? 'error' : ''}`); node.append(dot);
+      return node;
+    }));
+  }
+  $('#session-count').textContent = sessions.length;
   $('#session-title').textContent = session?.title || 'Select a session';
-  $('#harness').textContent = `${session?.harness || spec?.harness || 'DeepClause'} · Work${session && session.state !== 'ready' ? ' · history' : ''}`;
+  $('#harness').textContent = session?.harness || spec?.harness || 'Workspace';
+  $('#workspace-name').textContent = session?.harness || spec?.harness || 'Your workspace';
+  $('#snapshot').textContent = spec ? `snapshot ${(session?.hash || spec.hash).slice(0, 12)}` : '';
   const ready = session?.state === 'ready';
+  const status = session ? sessionState(session) : 'Connecting';
+  $('#activity').textContent = status; $('#activity').dataset.status = status === 'Interrupted' ? 'error' : ['Working', 'Input needed', 'Suspended'].includes(status) ? 'working' : 'idle';
   $('#chat').hidden = spec?.shell.kind !== 'agent' || !ready;
-  $('#chat button').disabled = !ready || Boolean(session?.operation) || session?.suspended;
+  $('#chat button').disabled = sending || !ready || Boolean(session?.operation) || session?.suspended;
+  $('#chat-state').textContent = session?.operation ? 'Assistant is working…' : 'Work assistant';
   for (const action of document.querySelectorAll('.entry button:last-child')) action.disabled = !ready;
   for (const action of document.querySelectorAll('#workflows .entry button:first-child')) action.disabled = !ready || Boolean(session?.operation) || session?.suspended;
-  $('#stop').disabled = !session?.operation;
-  $('#resume').hidden = !session?.suspended;
-  $('#resume').disabled = !ready || Boolean(session?.operation);
+  $('#stop').hidden = !session?.operation; $('#stop').disabled = !session?.operation;
+  $('#resume').hidden = !session?.suspended; $('#resume').disabled = !ready || Boolean(session?.operation);
   $('#rename').disabled = !ready; $('#close-session').disabled = !ready && session?.state !== 'interrupted';
-  $('#identity').textContent = spec ? `${(session?.hash || spec.hash).slice(0, 12)} · ${session?.provider || spec.provider}/${session?.model || spec.model}${session ? ` · ↑${session.usage.inputTokens} ↓${session.usage.outputTokens}` : ''}` : '';
+  $('#trace').disabled = !session;
+  $('#identity').textContent = spec ? `${session?.provider || spec.provider}/${session?.model || spec.model}${session ? ` · ↑${session.usage.inputTokens.toLocaleString()} ↓${session.usage.outputTokens.toLocaleString()} tokens` : ''}` : '';
   renderTranscript(); renderInteractions(); renderProcesses();
 }
+function assistantMessage(text, label = 'DeepClause') {
+  const node = el('article', undefined, 'message assistant');
+  const heading = el('div', label, 'message-label'); heading.prepend(icon('chat'));
+  node.append(heading, markdown(text)); return node;
+}
+function workflowResult(workflow) {
+  const result = workflow.result; const node = el('section', undefined, `result-card ${result.ok ? '' : 'failed'}`);
+  const head = el('div', undefined, 'result-head'); head.append(icon('play'), el('span', workflow.name), el('span', result.status, 'result-status')); node.append(head);
+  for (const [name, value] of Object.entries(result.outputs || {})) {
+    const field = el('div', undefined, 'result-field'); field.append(el('strong', name), typeof value === 'string' ? markdown(value) : el('pre', JSON.stringify(value, null, 2))); node.append(field);
+  }
+  if (!Object.keys(result.outputs || {}).length && result.ok) node.append(el('div', 'Completed successfully.', 'result-empty'));
+  if (result.error) node.append(el('div', result.error, 'result-empty error'));
+  return node;
+}
 function renderTranscript() {
-  const transcript = $('#transcript'); const atBottom = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 50;
-  const list = events.get(selected) || [];
-  const nodes = [];
-  let streaming;
+  const transcript = $('#transcript'); const session = current();
+  const list = (events.get(selected) || []).filter(record => ['operation_started', 'runtime', 'diagram_finished', 'operation_finished', 'session_interrupted'].includes(record.kind));
+  const key = `${selected}:${list.at(-1)?.seq}:${details}:${session?.operation?.id}:${session?.state}:${Boolean(spec)}`;
+  if (key === transcriptKey) return; transcriptKey = key;
+  const atBottom = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 60;
+  const nodes = []; let streaming; let streamText = ''; let lastStream;
+  const flush = () => { if (streaming) { streaming.replaceChildren(markdown(streamText)); lastStream = streamText; } streaming = undefined; streamText = ''; };
   for (const record of list) {
     if (record.kind === 'operation_started') {
-      streaming = undefined;
+      flush(); lastStream = undefined;
       const op = record.payload;
-      nodes.push(el('div', op.kind === 'chat' ? `You: ${op.text}` : op.kind === 'workflow' ? `Run ${op.name}: ${JSON.stringify(op.inputs)}` : 'Resume', 'message'));
+      if (op.kind === 'chat') { const node = el('article', undefined, 'message user'); node.append(el('div', 'You', 'message-label'), el('div', op.text, 'bubble')); nodes.push(node); }
+      else { const node = el('div', undefined, 'operation-card'); const title = el('div', undefined, 'operation-title'); title.append(icon('play'), el('span', op.kind === 'workflow' ? op.name : 'Resume suspension')); node.append(title); if (op.inputs && Object.keys(op.inputs).length) node.append(el('pre', JSON.stringify(op.inputs, null, 2))); nodes.push(node); }
     } else if (record.kind === 'runtime') {
       const event = record.payload;
       if (event.type === 'stream') {
-        if (!streaming) { streaming = el('div', '', 'message answer'); nodes.push(streaming); }
-        streaming.textContent += event.content || ''; continue;
+        if (!streaming) { const node = el('article', undefined, 'message assistant'); const heading = el('div', 'DeepClause', 'message-label'); heading.prepend(icon('chat')); streaming = el('div'); node.append(heading, streaming); nodes.push(node); }
+        streamText += event.content || ''; continue;
       }
-      streaming = undefined;
-      if (event.type === 'workflow_result') nodes.push(el('div', `${event.workflow.name}: ${event.workflow.result.status}\n${JSON.stringify(event.workflow.result.outputs, null, 2)}${event.workflow.result.error ? '\n' + event.workflow.result.error : ''}`, 'message ' + (event.workflow.result.ok ? 'answer' : 'error')));
-      else if (['answer', 'output', 'error'].includes(event.type)) nodes.push(el('div', event.content || '', 'message ' + event.type));
-      else if (details && !['form', 'usage'].includes(event.type)) nodes.push(el('div', `${event.type}: ${event.content || event.toolSummary || event.toolName || event.taskDescription || ''}`, 'message technical'));
-    } else if (record.kind === 'diagram_finished') nodes.push(button(`View diagram: ${record.payload.entry}`, () => showDiagram(record.payload)));
-    else if (record.kind === 'operation_finished') nodes.push(el('small', `Operation: ${record.payload.status}`));
-    else if (record.kind === 'session_interrupted') nodes.push(el('div', record.payload.reason, 'message error'));
+      if (event.type === 'workflow_result') { flush(); nodes.push(workflowResult(event.workflow)); }
+      else if (['answer', 'output'].includes(event.type)) { flush(); if (event.content && !(event.type === 'answer' && event.content === lastStream)) nodes.push(assistantMessage(event.content, event.type === 'output' ? 'Output' : 'DeepClause')); lastStream = undefined; }
+      else if (event.type === 'error') { flush(); nodes.push(el('div', event.content || 'Execution failed.', 'message error')); }
+      else if (event.type === 'tool_call') {
+        flush(); const card = el('details', undefined, 'tool-card message'); const summary = el('summary'); summary.append(icon('terminal'), el('span', event.toolName || 'Tool', 'tool-name'), el('span', event.toolSummary || event.toolState || '', 'tool-summary')); card.append(summary, el('pre', JSON.stringify(event.toolResult ?? event.toolArgs ?? event.toolError ?? {}, null, 2), 'tool-output')); nodes.push(card);
+      } else if (details && !['form', 'usage'].includes(event.type)) { flush(); nodes.push(el('div', `${event.type}: ${event.content || event.toolSummary || event.toolName || event.taskDescription || ''}`, 'technical')); }
+    } else if (record.kind === 'diagram_finished') { flush(); nodes.push(button(`View diagram: ${record.payload.entry}`, () => showDiagram(record.payload), 'diagram', 'btn small')); }
+    else if (record.kind === 'operation_finished') { flush(); nodes.push(el('div', `Operation ${record.payload.status}`, `operation-note ${record.payload.status}`)); }
+    else if (record.kind === 'session_interrupted') { flush(); nodes.push(el('div', record.payload.reason, 'message error')); }
   }
-  if (!nodes.length) nodes.push(el('div', spec?.shell.welcome || 'Choose a workflow or send a message.', 'message'));
+  flush();
+  if (!nodes.length) {
+    const welcome = el('div', undefined, 'work-welcome');
+    welcome.append(el('div', undefined, 'welcome-mark'), el('span', 'Your harness. Ready to work.', 'eyebrow'), el('h2', spec?.harness || 'Welcome to DeepClause'), markdown(spec?.shell.welcome || 'Choose a workflow from the sidebar, or start a conversation.'), el('p', 'Workflows run exactly as declared. Background processes keep working when you leave.', 'welcome-hint')); nodes.push(welcome);
+  }
+  if (session?.operation) { const busy = el('div', undefined, 'thinking-indicator'); busy.append(el('span', undefined, 'spinner'), document.createTextNode('Working in this session…')); nodes.push(busy); }
   transcript.replaceChildren(...nodes);
   if (restoreScroll) { transcript.scrollTop = scrollPositions.get(selected) ?? transcript.scrollHeight; restoreScroll = false; }
   else if (atBottom) transcript.scrollTop = transcript.scrollHeight;
@@ -150,7 +244,8 @@ function renderInteractions() {
     const answer = input.choices?.length ? el('select') : el('input');
     for (const choice of input.choices || []) answer.append(el('option', choice));
     answer.required = true;
-    form.append(answer, el('button', 'Answer'), button('Cancel input', () => api(`sessions/${session.id}/inputs/${input.id}`, {})));
+    const submit = el('button', 'Answer', 'btn primary');
+    form.append(answer, submit, button('Cancel input', () => api(`sessions/${session.id}/inputs/${input.id}`, {}), undefined, 'btn ghost'));
     form.onsubmit = event => { event.preventDefault(); void api(`sessions/${session.id}/inputs/${input.id}`, { answer: answer.value }).then(refresh).catch(showError); };
     nodes.push(form);
   }
@@ -183,7 +278,7 @@ function renderInteractions() {
       if (action.name !== 'cancel' && !box.reportValidity()) return;
       await api(`sessions/${session.id}/forms/${encodeURIComponent(form.formId)}`, { action: action.name, revision: form.revision, values: state });
       await refresh();
-    }));
+    }, undefined, action.name === 'cancel' ? 'btn ghost' : 'btn primary'));
     box.onsubmit = event => event.preventDefault(); nodes.push(box);
   }
   root.replaceChildren(...nodes);
@@ -193,36 +288,58 @@ function processItems(session) {
   for (const process of session?.processes || []) if (process.processId) items.set(process.processId, { ...items.get(process.processId), ...process });
   return [...items.values()];
 }
-function renderProcesses() {
-  const session = current(); const items = processItems(session);
-  $('#process-summary').textContent = `${items.filter(item => !['done', 'crashed', 'killed', 'interrupted'].includes(item.state)).length} active`;
-  $('#processes').replaceChildren(...items.map(process => {
-    const row = el('div', undefined, 'process-row' + (processSelections.get(selected) === process.processId ? ' selected' : ''));
-    const name = button(process.name, () => { processSelections.set(selected, process.processId); renderProcesses(); }); name.className = 'name';
-    row.append(name, el('span', process.state, 'badge'), el('small', `${(process.registeredAs || []).join(', ')} ${process.currentActivity || ''} q${process.mailboxDepth || 0} · ${process.usage?.totalTokens || 0} tokens`));
-    row.append(button('Trace', () => showTrace(process.processId)));
-    if (session.state === 'ready' && !['done', 'killed', 'crashed', 'interrupted'].includes(process.state)) row.append(button('Stop', async () => { if (confirm('Stop this process? Linked processes may also stop. A hard-stop fallback interrupts this entire session.')) { await api(`sessions/${session.id}/processes/${process.processId}/stop`, {}); await refresh(); } }));
-    return row;
-  })); renderLogs();
+function emptyPanel(title, description, glyph = 'processes') {
+  const node = el('div', undefined, 'empty-panel'); node.append(icon(glyph), el('strong', title), el('p', description)); return node;
 }
+function renderProcesses() {
+  const session = current(); const items = processItems(session); const active = items.filter(item => !terminal(item.state)).length;
+  $('#process-summary').textContent = `${active} active`; $('#process-count').textContent = active;
+  if (items.length && !processSelections.has(selected)) processSelections.set(selected, items.at(-1).processId);
+  for (const process of items) if (!terminal(process.state) && !announcedProcesses.has(process.processId)) {
+    announcedProcesses.add(process.processId); if (innerWidth > 960) toggleDock(true);
+  }
+  const key = JSON.stringify([selected, processSelections.get(selected), items, session?.state]);
+  if (key !== processKey) {
+    processKey = key;
+    $('#processes').replaceChildren(...items.map(process => {
+      const row = el('div', undefined, 'process-row' + (processSelections.get(selected) === process.processId ? ' selected' : ''));
+      const name = button(process.name, () => { processSelections.set(selected, process.processId); renderProcesses(); }, undefined, 'btn name'); name.title = process.name;
+      const state = el('span', process.state, 'process-state'); state.dataset.state = process.state;
+      row.append(name, state, el('small', `${(process.registeredAs || []).join(', ')}${process.currentActivity ? ' · ' + process.currentActivity : ''} · queue ${process.mailboxDepth || 0} · ${process.usage?.totalTokens || 0} tokens`));
+      row.append(button('Trace', () => showTrace(process.processId), 'trace', 'btn small'));
+      if (session.state === 'ready' && !terminal(process.state)) row.append(button('Stop', async () => { if (confirm('Stop this process? Linked processes may also stop. A hard-stop fallback interrupts this entire session.')) { await api(`sessions/${session.id}/processes/${process.processId}/stop`, {}); await refresh(); } }, 'stop', 'btn small danger'));
+      return row;
+    }));
+  }
+  renderLogs();
+}
+let logKey = '';
 function renderLogs() {
   const processId = processSelections.get(selected); const root = $('#process-inspector');
-  if (!processId) { root.replaceChildren(el('small', 'Select a process to inspect its retained and live logs.')); return; }
+  const list = (events.get(selected) || []).filter(event => event.processId === processId);
+  const key = `${selected}:${processId}:${list.at(-1)?.seq}:${details}`;
+  if (key === logKey) return; logKey = key;
+  if (!processId) { root.replaceChildren(emptyPanel('No background processes', 'Processes started by your harness will appear here. They keep running when you switch conversations.')); return; }
   const old = root.querySelector('.process-logs'); const scroll = old?.scrollTop || 0;
   const toolbar = el('div', undefined, 'toolbar');
-  toolbar.append(el('strong', 'Process output'));
+  const process = processItems(current()).find(item => item.processId === processId);
+  toolbar.append(el('strong', process?.name || 'Process output'));
   const followBox = el('input'); followBox.type = 'checkbox'; followBox.checked = follow.get(selected) !== false;
-  followBox.onchange = () => follow.set(selected, followBox.checked);
-  toolbar.append(followBox, el('span', 'Follow tail'), button('Trace', () => showTrace(processId)));
+  followBox.onchange = () => { follow.set(selected, followBox.checked); if (followBox.checked) logs.scrollTop = logs.scrollHeight; };
+  const followLabel = el('label'); followLabel.append(followBox, document.createTextNode('Follow tail'));
+  toolbar.append(followLabel, button('Trace', () => showTrace(processId), 'trace', 'btn ghost small'));
   const logs = el('div', undefined, 'process-logs');
-  const list = (events.get(selected) || []).filter(event => event.processId === processId);
-  logs.append(el('small', 'Recent retained events; older output is available through Load saved logs.'));
+  logs.append(el('small', 'Live output and recent events. Open saved logs for older history.'));
+  let stream;
   for (const record of list) {
     const event = record.payload;
-    if (record.kind === 'process_registered') logs.append(el('div', `── Attempt ${record.attemptId} ──`, 'log-line'));
-    else if (record.kind === 'process_event' && (details || ['output', 'answer', 'stream', 'exited'].includes(event.type))) logs.append(el('div', event.content || JSON.stringify(event.answer ?? event.reason ?? event.state ?? event), 'log-line'));
+    if (record.kind === 'process_registered') { stream = undefined; logs.append(el('div', `── Attempt ${record.attemptId?.slice(0, 10)} ──`, 'log-line')); }
+    else if (record.kind === 'process_event' && (details || ['output', 'answer', 'stream', 'exited', 'tool', 'model'].includes(event.type))) {
+      if (event.type === 'stream') { if (!stream) { stream = el('div', '', 'log-line'); logs.append(stream); } stream.textContent += event.content || ''; continue; }
+      stream = undefined; const line = el('div', event.content || JSON.stringify(event.answer ?? event.reason ?? event.state ?? event), 'log-line'); line.dataset.kind = event.type; logs.append(line);
+    }
   }
-  toolbar.append(button('Load saved logs', async () => {
+  toolbar.append(button('Saved logs', async () => {
     const sessionId = selected;
     const loadPage = async after => {
       const page = await api(`events/history?sessionId=${encodeURIComponent(sessionId)}&processId=${encodeURIComponent(processId)}&after=${after}&limit=500`);
@@ -230,13 +347,16 @@ function renderLogs() {
       content.append(el('p', 'Saved events, oldest first, up to 500 per page.'), el('pre', page.events.map(record => `[${record.time}] ${record.attemptId || ''} ${record.payload.content || JSON.stringify(record.payload)}`).join('\n')));
       if (page.events.length === 500) content.append(button('Next 500 events', () => loadPage(page.events.at(-1).seq)));
       if (after) content.append(button('Back to first page', () => loadPage(0)));
-      modal('Saved process logs', content);
+      modal('Saved process logs', content, true);
     };
     await loadPage(0);
-  }));
+  }, undefined, 'btn small'));
   root.replaceChildren(toolbar, logs); if (followBox.checked) logs.scrollTop = logs.scrollHeight; else logs.scrollTop = scroll;
 }
-function modal(title, content) { $('#modal-title').textContent = title; $('#modal-content').replaceChildren(content); if (!$('#modal').open) $('#modal').showModal(); }
+function modal(title, content, wide = false) {
+  $('#modal-title').textContent = title; $('#modal-content').replaceChildren(content); $('#modal').classList.toggle('wide', wide); $('#modal-error').hidden = true;
+  if (!$('#modal').open) $('#modal').showModal();
+}
 async function showTrace(processId) {
   const session = current(); if (!session) return;
   const result = await api(`sessions/${session.id}/${processId ? `processes/${processId}/trace` : 'trace'}`);
@@ -247,7 +367,7 @@ async function showTrace(processId) {
     const node = el('details', undefined, 'trace-entry'); node.style.paddingLeft = `${Math.min(entry.depth || 0, 12) * 12}px`;
     node.append(el('summary', `${entry.type} ${entry.predicate || ''}`), el('pre', `${entry.argsText || JSON.stringify(entry.args || [])}\n${entry.resultText || JSON.stringify(entry.result ?? '')}`)); return node;
   }));
-  filter.oninput = draw; draw(); root.append(list); modal(processId ? 'Process execution trace' : 'Session execution trace', root);
+  filter.oninput = draw; draw(); root.append(list); modal(processId ? 'Process execution trace' : 'Session execution trace', root, true);
 }
 async function showDiagram(result) {
   if (result.artifactId) result = await api(`diagrams/${encodeURIComponent(result.artifactId)}`);
@@ -258,7 +378,7 @@ async function showDiagram(result) {
   root.append(image);
   const source = el('details'); source.append(el('summary', 'Mermaid source'), el('pre', result.mermaid)); root.append(source);
   for (const warning of result.warnings || []) root.append(el('p', warning, 'truncated'));
-  modal('Diagram: ' + result.entry, root);
+  modal('Diagram: ' + result.entry, root, true);
 }
 async function diagramFor(entry) {
   const sessionId = selected;
@@ -272,21 +392,59 @@ function workflow(entry) {
   const sessionId = selected; const session = current();
   if (session?.state !== 'ready' || session.operation || session.suspended) { showError('Choose an idle live session first.'); return; }
   const form = el('form', undefined, 'workflow-form');
+  form.append(el('p', entry.inputs.length ? 'Supply the inputs below. This runs the declared workflow directly, without an assistant decision.' : 'This workflow has no inputs. Run it in the current session.', 'muted'));
   const controls = entry.inputs.map(field => fieldControl({ ...field, required: true, widget: field.type === 'string' ? 'textarea' : undefined }));
   for (const control of controls) form.append(control.node);
-  form.append(el('button', 'Run workflow'));
+  const run = el('button', undefined, 'btn primary'); run.append(icon('play'), document.createTextNode('Run workflow')); form.append(run);
   form.onsubmit = event => {
-    event.preventDefault(); const inputs = Object.fromEntries(entry.inputs.map((field, index) => [field.name, controls[index].value()]));
-    void api(`sessions/${sessionId}/operations`, { kind: 'workflow', name: entry.name, inputs }).then(() => { $('#modal').close(); return refresh(); }).catch(showError);
+    event.preventDefault(); if (run.disabled) return; run.disabled = true;
+    const inputs = Object.fromEntries(entry.inputs.map((field, index) => [field.name, controls[index].value()]));
+    void api(`sessions/${sessionId}/operations`, { kind: 'workflow', name: entry.name, inputs }).then(() => { $('#modal').close(); toggleNav(false); return refresh(); }).catch(showError).finally(() => { run.disabled = false; });
   };
   modal(entry.name, form);
 }
+function requestToken(message) {
+  return new Promise(resolve => {
+    const form = el('form'); const field = el('label', 'Server access token', 'field'); const input = el('input'); input.type = 'password'; input.required = true; input.autocomplete = 'current-password';
+    field.append(input); const submit = el('button', 'Connect to workspace', 'btn primary');
+    form.append(el('p', message || 'Open the URL printed by deepclause serve, or paste its bearer token here. This is not a model API key.', 'muted'), field, submit);
+    form.onsubmit = event => { event.preventDefault(); token = input.value.trim(); sessionStorage.setItem('dc-serve-token', token); $('#modal').close(); $('#modal-close').hidden = false; resolve(); };
+    modal('Connect to DeepClause', form); $('#modal-close').hidden = true; input.focus();
+  });
+}
+function renderCapabilities() {
+  const names = new Set([...(spec.capabilities.tools || []), ...(spec.shell.hostTools || []).filter(name => name !== 'execute')]);
+  $('#host-tools').replaceChildren(...[...names].map(name => {
+    const available = spec.capabilities.tools.includes(name) || name === 'show_image';
+    const node = el('div', undefined, 'host-capability' + (available ? '' : ' unavailable'));
+    const copy = el('div'); copy.append(el('strong', name), el('small', !available ? 'Disabled by the host (--no-tools)' : spec.shell.hostTools?.includes(name) ? 'Assistant + DML' : 'Available to DML'));
+    node.append(icon('terminal'), copy); return node;
+  }));
+  if (!names.size) $('#host-tools').append(el('p', 'Host tools disabled', 'work-side-empty'));
+  $('#boundary').textContent = spec.capabilities.sandbox ? 'Sandboxed host tools' : 'Trusted workspace · not a sandbox';
+}
 async function boot() {
-  if (!token) { token = prompt('Server bearer token (from the serve startup URL):') || ''; sessionStorage.setItem('dc-serve-token', token); }
-  spec = await api('harness'); $('#harness').textContent = `${spec.harness} · Work`;
-  if (!spec.persistenceAvailable || spec.diagnostics.length) $('#warning').textContent = [...spec.diagnostics, ...(!spec.persistenceAvailable ? ['Event persistence unavailable.'] : [])].join('\n');
-  $('#workflows').replaceChildren(...spec.shell.workflows.map(entry => { const node = el('div', undefined, 'entry'); node.append(button(entry.name, () => workflow(entry)), button('Diagram', () => diagramFor(entry.goal))); return node; }));
-  $('#tools').replaceChildren(...spec.shell.tools.map(entry => { const node = el('div', undefined, 'entry'); node.append(el('span', `${entry.name}: ${entry.description || ''}`), button('Diagram', () => diagramFor(entry.goal))); return node; }));
+  let authMessage;
+  for (;;) {
+    if (!token) await requestToken(authMessage);
+    try { spec = await api('harness'); break; }
+    catch (error) { if (error.status !== 401) throw error; token = ''; authMessage = 'That token is no longer valid. Use the token from the current server startup URL.'; }
+  }
+  document.title = `${spec.harness} · DeepClause Work`;
+  if (!spec.persistenceAvailable || spec.diagnostics.length) showError([...spec.diagnostics, ...(!spec.persistenceAvailable ? ['Event persistence unavailable.'] : [])].join('\n'));
+  const diagramButton = entry => { const node = button('', () => diagramFor(entry.goal), 'diagram', 'btn ghost icon-only work-side-viz'); node.title = `Diagram: ${entry.name}`; node.setAttribute('aria-label', node.title); return node; };
+  $('#workflows').replaceChildren(...spec.shell.workflows.map(entry => {
+    const node = el('div', undefined, 'entry work-side-row'); const run = button('', () => workflow(entry), undefined, 'work-side-item');
+    run.append(...sidebarItem(entry.name, entry.inputs.length ? entry.inputs.map(input => `${input.name}: ${input.type}`).join(' · ') : 'No inputs · ready to run', 'play')); node.append(run, diagramButton(entry)); return node;
+  }));
+  $('#workflow-count').textContent = spec.shell.workflows.length;
+  if (!spec.shell.workflows.length) $('#workflows').append(el('p', 'No declared workflows', 'work-side-empty'));
+  $('#tools').replaceChildren(...spec.shell.tools.map(entry => {
+    const node = el('div', undefined, 'entry work-side-row'); const copy = el('div', undefined, 'work-side-item');
+    copy.title = entry.description || entry.goal; copy.append(...sidebarItem(entry.name, entry.description || entry.goal, 'tools')); node.append(copy, diagramButton(entry)); return node;
+  }));
+  $('#tool-section').hidden = !spec.shell.tools.length;
+  renderCapabilities(); toggleDock(dockOpen);
   await refresh(); if (selected) await selectSession(selected);
   void feed();
 }
@@ -295,7 +453,7 @@ async function feed() {
     try {
       const response = await fetch(`/api/events?after=${cursor}`, { headers: { Authorization: 'Bearer ' + token } });
       if (!response.ok || !response.body) throw new Error('Event connection refused');
-      $('#connection').textContent = 'Connected';
+      $('#connection').textContent = 'Connected'; $('#connection').dataset.state = 'connected';
       const reader = response.body.getReader(); const decoder = new TextDecoder(); let pending = '';
       for (;;) {
         const { value, done } = await reader.read(); if (done) break;
@@ -311,19 +469,46 @@ async function feed() {
           } else accept(JSON.parse(data.slice(6)));
         }
       }
-    } catch (error) { $('#connection').textContent = `Disconnected · reconnecting`; }
+    } catch (error) { /* Reconnect using the cursor; disconnect never cancels work. */ }
+    $('#connection').textContent = 'Reconnecting…'; $('#connection').dataset.state = 'connecting';
     await new Promise(resolve => setTimeout(resolve, 1500));
   }
 }
-$('#new-session').onclick = () => api('sessions', {}).then(session => { sessions.push(session); return selectSession(session.id); }).catch(showError);
-$('#details').onclick = () => { details = !details; $('#details').textContent = details ? 'Hide details' : 'Details'; renderTranscript(); renderLogs(); };
+$('#new-session').onclick = async () => {
+  $('#new-session').disabled = true;
+  try { const session = await api('sessions', {}); sessions.push(session); await selectSession(session.id); }
+  catch (error) { showError(error); } finally { $('#new-session').disabled = false; }
+};
+$('#details').onclick = () => { details = !details; $('#details').replaceChildren(icon('details'), document.createTextNode(details ? 'Hide details' : 'Details')); $('#details').setAttribute('aria-pressed', String(details)); renderTranscript(); renderLogs(); };
 $('#trace').onclick = () => showTrace().catch(showError);
-$('#rename').onclick = () => { const title = prompt('Session title', current()?.title); if (title !== null) void api(`sessions/${selected}`, { title }, 'PATCH').then(refresh).catch(showError); };
+$('#rename').onclick = () => {
+  const sessionId = selected; const form = el('form'); const field = el('label', 'Session name', 'field'); const input = el('input'); input.value = current()?.title || ''; input.required = true; input.maxLength = 120; field.append(input); form.append(field, el('button', 'Save name', 'btn primary'));
+  form.onsubmit = event => { event.preventDefault(); void api(`sessions/${sessionId}`, { title: input.value }, 'PATCH').then(() => { $('#modal').close(); return refresh(); }).catch(showError); };
+  modal('Rename session', form); input.select();
+};
 $('#close-session').onclick = () => { if (confirm('Close this session and stop ALL its processes?')) void api(`sessions/${selected}`, undefined, 'DELETE').then(refresh).catch(showError); };
 $('#stop').onclick = () => api(`sessions/${selected}/cancel`, { operationId: current()?.operation?.id }).then(refresh).catch(showError);
 $('#resume').onclick = () => api(`sessions/${selected}/operations`, { kind: 'resume' }).then(refresh).catch(showError);
 $('#modal-close').onclick = () => $('#modal').close();
-$('#chat').onsubmit = event => { event.preventDefault(); const text = $('#message').value; $('#message').value = ''; drafts.delete(selected); void api(`sessions/${selected}/operations`, { kind: 'chat', text }).then(refresh).catch(showError); };
+$('#modal').addEventListener('cancel', event => { if ($('#modal-close').hidden) event.preventDefault(); });
+$('#modal').addEventListener('close', () => { if (currentImage) { URL.revokeObjectURL(currentImage); currentImage = undefined; } });
+$('#dismiss-warning').onclick = () => { $('#warning-bar').hidden = true; $('#warning').textContent = ''; };
+$('#sidebar-toggle').onclick = () => toggleNav(); $('#process-toggle').onclick = () => toggleDock(); $('#dock-close').onclick = () => toggleDock(false);
+$('#pane-backdrop').onclick = () => { toggleNav(false); toggleDock(false); };
+window.addEventListener('resize', syncPanels);
+document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('#modal').open) { toggleNav(false); toggleDock(false); } });
+$('#message').oninput = () => { drafts.set(selected, $('#message').value); $('#message').style.height = 'auto'; $('#message').style.height = Math.min($('#message').scrollHeight, 180) + 'px'; };
+$('#message').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('#chat button').disabled && $('#message').value.trim()) $('#chat').requestSubmit(); } };
+$('#chat').onsubmit = async event => {
+  event.preventDefault(); if (sending || current()?.operation || current()?.suspended) return;
+  const sessionId = selected; const text = $('#message').value; if (!text.trim()) return;
+  sending = true; render();
+  try {
+    await api(`sessions/${sessionId}/operations`, { kind: 'chat', text }); drafts.delete(sessionId);
+    if (selected === sessionId && $('#message').value === text) { $('#message').value = ''; $('#message').style.height = 'auto'; }
+    await refresh();
+  } catch (error) { showError(error); } finally { sending = false; render(); }
+};
 // Periodically refresh badges and persistence warnings even without foreground events.
 setInterval(() => { if (spec) { void refresh().catch(() => {}); void api('harness').then(info => { if (!info.persistenceAvailable) showError('Event persistence unavailable; execution continues.'); }).catch(() => {}); } }, 5000);
 void boot().catch(showError);

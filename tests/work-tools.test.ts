@@ -55,6 +55,23 @@ describe('Work agent tools', () => {
     expect(tools.has('define')).toBe(false)
   })
 
+  it('exposes bash only when declared AND registered, preserving the original policy wrapper and signal', async () => {
+    const host = controller(); host.shell = () => ({ ...shell, hostTools: ['bash'] });
+    const signal = new AbortController().signal;
+    const bash = { description: 'Policy-wrapped bash', parameters: { type: 'object' }, execute: async (_args: unknown, context?: { signal?: AbortSignal }) => { expect(context?.signal).toBe(signal); return 'approved'; } };
+    const tools = createWorkAgentTools(host, new Map([['bash', bash]]));
+    expect(tools.get('bash')?.description).toBe(bash.description);
+    expect(await tools.get('bash')!.execute({ command: 'pwd' }, { signal })).toBe('approved');
+    expect(createWorkAgentTools(host).has('bash')).toBe(false);
+    expect(createWorkAgentTools(controller(), new Map([['bash', bash]])).has('bash')).toBe(false);
+    expect(tools.has('execute')).toBe(false);
+    expect(createWorkAgentTools(host, new Map([['bash', bash]]), { mode: 'blacklist', tools: ['bash'] }).has('bash')).toBe(false);
+    const policy = { mode: 'whitelist' as const, tools: ['bash'] };
+    const revocable = createWorkAgentTools(host, new Map([['bash', bash]]), policy);
+    policy.tools.length = 0;
+    await expect(revocable.get('bash')!.execute({ command: 'pwd' }, { signal })).rejects.toThrow('whitelist');
+  });
+
   it('calls a declared tool with typed inputs and returns named outputs', async () => {
     const tools = createWorkAgentTools(controller())
     const result = await tools.get('lookup_order')!.execute({ OrderId: 'A-1' })

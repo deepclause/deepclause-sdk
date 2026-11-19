@@ -6,7 +6,8 @@
  * the live harness through a `HarnessToolController` implemented by `DMLSession`.
  */
 
-import type { DMLEvent, ShellSpec, ShellWorkflow, ToolDefinition } from '../types.js';
+import type { DMLEvent, ShellSpec, ShellWorkflow, ToolDefinition, ToolPolicy } from '../types.js';
+import { checkToolPolicy } from '../tools.js';
 import type { DiagramMode } from '../visualize/index.js';
 import type { ReferenceOptions } from './reference.js';
 import { executeWorkEntry, validateWorkShell, workToolParameters } from '../work/index.js';
@@ -199,7 +200,7 @@ function usageLine(entry: ShellWorkflow): string {
  * Tools for a Work agent. The model sees declared harness capabilities and
  * workflows, never raw DML or the authoring/execute tools.
  */
-export function createWorkAgentTools(controller: HarnessToolController): Map<string, ToolDefinition> {
+export function createWorkAgentTools(controller: HarnessToolController, hostTools?: ReadonlyMap<string, ToolDefinition>, hostPolicy: ToolPolicy | null = null): Map<string, ToolDefinition> {
   const shell = controller.shell();
   const tools = new Map<string, ToolDefinition>();
   if (!shell) return tools;
@@ -208,6 +209,17 @@ export function createWorkAgentTools(controller: HarnessToolController): Map<str
   const base = createHarnessTools(controller);
   const showImage = base.get('show_image');
   if (showImage && shell.hostTools.includes('show_image')) tools.set('show_image', showImage);
+  // Declaration, registration and host policy are all required. Invoke the
+  // original approval/execution wrapper with its signal; recheck revocation.
+  const bash = hostTools?.get('bash');
+  if (bash && shell.hostTools.includes('bash') && checkToolPolicy('bash', hostPolicy).allowed) tools.set('bash', {
+    ...bash,
+    execute: async (args, context) => {
+      const policy = checkToolPolicy('bash', hostPolicy);
+      if (!policy.allowed) throw new Error(policy.reason);
+      return bash.execute(args, context);
+    },
+  });
 
   for (const tool of shell.tools) {
     if (tools.has(tool.name)) continue;
