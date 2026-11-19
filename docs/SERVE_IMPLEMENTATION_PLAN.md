@@ -89,6 +89,8 @@ Validation completed:
 - `npm run check:runtime`, TypeScript/build and `git diff --check`: **passed**.
 - `npm pack --dry-run`: **passed**; confirmed CLI/root worker, static UI assets
   and serve usage documentation are included.
+- Clean committed-source archive (without the user's unrelated working-tree
+  edits): **build and all 17 serve tests passed** independently.
 
 Intentional first-version limits: trusted shared principal/workspace (not tenant
 isolation); explicit capabilities only; archived sessions read-only; no process
