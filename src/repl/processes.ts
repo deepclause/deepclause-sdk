@@ -218,7 +218,15 @@ export type ProcessBody = (ctx: ProcessContext) => Promise<unknown>;
 // Host
 // ---------------------------------------------------------------------------
 
+export interface ProcessLaunch {
+  pid: Pid;
+  goal: string;
+  options: SpawnOptions;
+}
+
 export interface ProcessHostOptions {
+  /** Await durable host registration before executing a new process body. */
+  beforeRun?: (launch: ProcessLaunch) => Promise<void>;
   sessionId: string;
   node?: NodeId;
   /** Resolve a spawned goal to a body. */
@@ -321,6 +329,7 @@ export function copyMessage<T>(value: T): T {
  * The DML runner drives process progress; this host owns identity and messaging.
  */
 export class LocalProcessHost {
+  private readonly beforeRun?: ProcessHostOptions['beforeRun'];
   private readonly sessionId: string;
   private readonly node: NodeId;
   private readonly resolveBody?: (goal: string) => ProcessBody | undefined;
@@ -344,6 +353,7 @@ export class LocalProcessHost {
   readonly hostPid: Pid;
 
   constructor(options: ProcessHostOptions) {
+    this.beforeRun = options.beforeRun;
     this.sessionId = options.sessionId;
     this.node = options.node ?? 'main';
     this.resolveBody = options.resolveBody;
@@ -416,10 +426,13 @@ export class LocalProcessHost {
     return pid;
   }
 
-  private async run(record: ProcRecord): Promise<void> {    if (record.terminal) return;
-    record.state = 'running';
-    this.emit({ type: 'state', pid: record.pid, name: record.name, state: 'running' });
+  private async run(record: ProcRecord): Promise<void> {
+    if (record.terminal) return;
     try {
+      if (this.beforeRun) await this.beforeRun({ pid: record.pid, goal: record.goal, options: record.options });
+      if (record.terminal) return;
+      record.state = 'running';
+      this.emit({ type: 'state', pid: record.pid, name: record.name, state: 'running' });
       const result = await record.body!(this.contextFor(record));
       this.finish(record, 'done', 'normal', result);
     } catch (error) {

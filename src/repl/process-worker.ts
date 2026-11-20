@@ -72,14 +72,19 @@ export async function startProcessWorker(
   }
 
   const rpc = (
-    kind: 'model' | 'tool' | 'input',
+    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel',
     payload: unknown,
     onText?: (chunk: string) => void,
     onReasoning?: (chunk: string) => void,
+    signal?: AbortSignal,
   ): Promise<unknown> => {
+    if (signal?.aborted) return Promise.reject(new Error('aborted'));
     const requestId = ++requestCounter;
     return new Promise((resolve, reject) => {
-      pending.set(requestId, { resolve, reject, onText, onReasoning });
+      const abort = () => { pending.delete(requestId); port.postMessage({ type: 'cancel_need', requestId }); reject(new Error('aborted')); };
+      signal?.addEventListener('abort', abort, { once: true });
+      const cleanup = () => signal?.removeEventListener('abort', abort);
+      pending.set(requestId, { resolve: value => { cleanup(); resolve(value); }, reject: error => { cleanup(); reject(error); }, onText, onReasoning });
       port.postMessage({ type: 'need', requestId, kind, payload });
     });
   };
@@ -94,7 +99,7 @@ export async function startProcessWorker(
         maxTokens: request.maxTokens,
         target: request.target,
       };
-      return rpc('model', payload, request.onText, request.onReasoning) as Promise<LLMBackendResponse>;
+      return rpc('model', payload, request.onText, request.onReasoning, request.signal) as Promise<LLMBackendResponse>;
     },
   });
 
@@ -109,7 +114,7 @@ export async function startProcessWorker(
       tools.set(descriptor.name, {
         description: descriptor.description,
         parameters: descriptor.parameters as unknown as ToolDefinition['parameters'],
-        execute: (args: Record<string, unknown>) => rpc('tool', { name: descriptor.name, args }),
+        execute: (args: Record<string, unknown>, context) => rpc('tool', { name: descriptor.name, args }, undefined, undefined, context?.signal),
       });
     }
     for (const [name, tool] of options.localTools ?? []) tools.set(name, tool);
@@ -120,6 +125,10 @@ export async function startProcessWorker(
     sessionId: init.sessionId,
     workspacePath: init.workspacePath,
     execution: 'inline',
+    trace: init.trace,
+    gasLimit: init.gasLimit,
+    maxModelCalls: init.maxModelCalls,
+    onProcessLaunch: init.registerLaunches ? async launch => { await rpc('launch', launch); } : undefined,
     runnerOptions: {
       model: init.model,
       provider: init.provider,
@@ -127,11 +136,15 @@ export async function startProcessWorker(
       maxTokens: init.maxTokens ?? 65536,
       streaming: true,
       llmBackend: proxyBackend(),
+      modelResolver: init.modelCatalog ? {
+        catalog: () => init.modelCatalog!, describe: () => init.modelCatalog!.slice(0, 12).map(item => item.model).join(', '),
+        resolve: spec => rpc('resolveModel', spec) as Promise<import('../types.js').ResolvedModel>,
+      } : undefined,
     },
     tools: proxyTools(init.tools),
     toolPolicy: init.toolPolicy,
     autoLoadHarness: false,
-    onInput: (prompt) => rpc('input', { prompt }) as Promise<string | undefined>,
+    onInput: (prompt, choices, signal) => rpc('input', { prompt, choices }, undefined, undefined, signal) as Promise<string | undefined>,
   });
   await session.loadCode(init.harnessText);
   session.setProcessSnapshot(init.harnessText, init.harnessVersion);
@@ -190,6 +203,14 @@ async function handle(
 
     case 'register':
       session.registerProcess(message.name, message.pid);
+      break;
+
+    case 'trace':
+      try {
+        port.postMessage({ type: 'trace_result', requestId: message.requestId, trace: await session.processTrace(message.pid) });
+      } catch (error) {
+        port.postMessage({ type: 'trace_result', requestId: message.requestId, trace: [], error: messageOf(error) });
+      }
       break;
 
     case 'processes':

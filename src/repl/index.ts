@@ -85,6 +85,8 @@ export interface HarnessReplOptions {
   capabilityTool?: string;
   /** Factory for the L2 process worker (default: `worker_threads`; browser: a Web Worker). */
   processWorkerFactory?: import('./worker-host.js').WorkerFactory;
+  onProcessLaunch?: (launch: import('./processes.js').ProcessLaunch) => Promise<void>;
+  validateWorkInputs?: import('./session.js').DMLSessionOptions['validateWorkInputs'];
   /** Awaited before the L2 process worker is created (e.g. flush the workspace). */
   beforeProcessStart?: () => Promise<void>;
   /** Awaited before every spawn/foreground request (parent publishes, worker pulls). */
@@ -325,6 +327,8 @@ export async function createHarnessRepl(options: HarnessReplOptions): Promise<Ha
     executionBackend: options.executionBackend,
     capabilityTool: options.capabilityTool,
     processWorkerFactory: options.processWorkerFactory,
+    onProcessLaunch: options.onProcessLaunch,
+    validateWorkInputs: options.validateWorkInputs,
     beforeProcessStart: options.beforeProcessStart,
     beforeProcessSpawn: options.beforeProcessSpawn,
     createProcessSession: options.createProcessSession,

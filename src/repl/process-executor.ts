@@ -29,6 +29,7 @@ import {
 } from './processes.js';
 
 export interface DmlProcessExecutorOptions {
+  beforeRun?: import('./processes.js').ProcessHostOptions['beforeRun'];
   onEvent?: (event: ProcessEvent) => void;
   maxProcesses?: number;
   maxMailbox?: number;
@@ -109,10 +110,17 @@ export class DmlProcessExecutor implements ProcessBackend {
   private readonly hostMailbox: string[] = [];
   private readonly hostWaiters: Array<(message: string | undefined) => void> = [];
   private replyCounter = 0;
+  private readonly children = new Map<string, import('./session.js').ProcessSession>();
+  private readonly completedTraces = new Map<string, import('../types.js').TraceEntry[]>();
+
+  async trace(pid: Pid): Promise<import('../types.js').TraceEntry[]> {
+    return await this.children.get(pidKey(pid))?.trace?.() ?? this.completedTraces.get(pidKey(pid)) ?? [];
+  }
 
   constructor(private readonly parent: DMLSession, options: DmlProcessExecutorOptions = {}) {
     this.host = new LocalProcessHost({
       sessionId: parent.getSessionId(),
+      beforeRun: options.beforeRun,
       resolveBody: (goal) => this.resolveBody(goal),
       resolveSnapshot: () => parent.processSnapshotFor(),
       onEvent: options.onEvent,
@@ -147,6 +155,7 @@ export class DmlProcessExecutor implements ProcessBackend {
 
   private async run(goal: string, ctx: ProcessContext): Promise<unknown> {
     const { session: child, loadError } = await this.parent.createProcessSession(ctx.pid);
+    this.children.set(pidKey(ctx.pid), child);
     if (loadError) {
       // Surface a broken snapshot instead of letting every call fail with a
       // puzzling existence error.
@@ -174,12 +183,29 @@ export class DmlProcessExecutor implements ProcessBackend {
       }
       return result.solutions.length > 0 ? 'ok' : 'ok';
     } finally {
-      await child.dispose();
+      try {
+        this.completedTraces.set(pidKey(ctx.pid), (await child.trace?.() ?? []).slice(-10000));
+        if (this.completedTraces.size > 50) this.completedTraces.delete(this.completedTraces.keys().next().value!);
+      } catch {
+        // Observability must not change the process's execution outcome.
+      } finally {
+        this.children.delete(pidKey(ctx.pid));
+        await child.dispose();
+      }
     }
   }
 
   private forwardEvent(ctx: ProcessContext, event: DMLEvent): void {
     switch (event.type) {
+      case 'usage':
+        if (event.usage) ctx.recordUsage(event.usage);
+        break;
+      case 'task_activity':
+        ctx.setActivity(event.taskState === 'started' ? event.taskDescription : undefined);
+        break;
+      case 'model_call':
+        ctx.emit({ type: 'model', content: `${event.modelId ?? 'model'}: ${event.modelCallState ?? ''}` });
+        break;
       case 'stream':
         if (event.content) ctx.emit({ type: 'stream', content: event.content, done: event.done });
         break;

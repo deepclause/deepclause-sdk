@@ -67,8 +67,15 @@ Do not export internal helpers, docs, schemas or all predicates indiscriminately
 `shell.tools` is NOT `tool/2`: the latter exposes a predicate to a nested agent
 inside `task/N`, with a single last output and input types in its annotation.
 A predicate may participate in both interfaces if needed, with one implementation.
-Host tools are a third surface (`exec/2`); `host_tools: [show_image]` allows the
-Work image-display helper, not arbitrary DML/host execution.
+Host capabilities are also accessible to DML through `exec/2`.
+`host_tools: [show_image]` enables the Work image-display helper. To request the
+host's bash tool directly for the Work assistant, use `host_tools: [bash]` (or
+`[bash, show_image]`). Bash is supplied only when registered and allowed by the
+host; its policy/approval wrapper and cancellation still apply. This does not
+expose `execute`, authoring tools, or other registry entries. Bash is powerful:
+use it only with trusted harnesses/users. `deepclause serve` registers bash by
+default; `--no-tools` disables it. DML `exec(bash(...), R)` needs a registered
+bash capability, but does not require declaring bash to the assistant.
 
 ## Workflow-only shell
 

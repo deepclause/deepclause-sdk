@@ -99,7 +99,8 @@ export function validateWorkShell(shell: ShellSpec, predicates?: WorkPredicate[]
     }
   }
   for (const name of shell.hostTools) {
-    if (name !== 'show_image' && name !== 'execute') errors.push(`unsupported Work host helper: ${name}; expose capabilities through shell.tools`);
+    if (!['show_image', 'execute', 'bash'].includes(name)) errors.push(`unsupported Work host helper: ${name}; expose capabilities through shell.tools`);
+    if (name === 'bash' && shell.tools.some(tool => tool.name === 'bash')) errors.push('bash is declared both as a host tool and a typed tool');
   }
   return errors;
 }
@@ -213,7 +214,8 @@ The harness and its declared capabilities are fixed for this conversation.
 
 TOOLS\n${shell.tools.map(tool => `- ${tool.name}: ${tool.description}`).join('\n') || '- none'}
 WORKFLOWS\n${shell.workflows.map(flow => `- ${flow.name}: ${flow.inputs.map(arg => `${arg.name}: ${arg.type}`).join(', ') || 'no inputs'}`).join('\n') || '- none'}
-${shell.hostTools.includes('show_image') ? 'Use show_image when an image is part of the result.' : ''}`;
+${shell.hostTools.includes('show_image') ? 'Use show_image when an image is part of the result.' : ''}
+${shell.hostTools.includes('bash') ? 'Use bash only when it is actually supplied. Its host workspace, sandbox and cancellation restrictions still apply. Do not use it to modify the harness or bypass Work mode.' : ''}`;
 }
 
 export async function executeWorkEntry(
@@ -221,10 +223,13 @@ export async function executeWorkEntry(
   values: Record<string, unknown>,
   execute: (goal: string) => Promise<HarnessExecuteResult>,
   signal?: AbortSignal,
+  validateInputs?: (inputs: Record<string, WorkValue>) => Promise<void>,
 ): Promise<WorkResult> {
   try {
     if (signal?.aborted) return { ok: false, status: 'cancelled', outputs: {}, output: '', elapsedMs: 0, error: 'Workflow cancelled' };
-    const { goal } = workInvocation(entry, values);
+    const { goal, inputs } = workInvocation(entry, values);
+    await validateInputs?.(inputs);
+    if (signal?.aborted) return { ok: false, status: 'cancelled', outputs: {}, output: '', elapsedMs: 0, error: 'Workflow cancelled' };
     return workResult(entry, await execute(goal), signal);
   } catch (error) {
     return { ok: false, status: signal?.aborted ? 'cancelled' : 'failed', outputs: {}, output: '', elapsedMs: 0, error: (error as Error).message };

@@ -683,6 +683,38 @@ deepclause run <file.dml> --trace t.json --usage u.json
 deepclause run <file.dml> --no-stream --no-events    # only outputs/answers
 ```
 
+## Serve a Work harness
+
+```bash
+deepclause serve writing.dml
+# Pure workflows without model credentials:
+deepclause serve writing.dml --backend env
+```
+
+Open the printed token-bearing URL for the bundled Work interface. One pinned,
+validated `shell/1` is served with multiple independent sessions, background
+processes and logs, forms/input, traces and model-generated diagrams. Switching
+sessions or disconnecting the browser does not stop execution. Agent conversations
+have automatic titles and restore saved memory when you send a new message; manual workflow
+starts create separate execution sessions named after their workflow. Continuation
+never restarts old processes. Assistant tools and host capabilities live in the
+**Info** modal beside **Processes**; **API** opens harness-specific curl/OpenAPI
+documentation. Select the base model with `--model`, or load a stored slot with
+`--harness [name]` (default `main`, from `.deepclause/repl` with
+`.pi/deepclause/repl` fallback). The UI reuses
+DeepClause web branding, styling and safe Markdown rendering. Bash is enabled for
+DML by default (`--no-tools` disables it); `host_tools: [bash]` explicitly exposes
+it to the Work assistant. There is no Develop/raw-goal HTTP API. Use `--host` and
+`--port` to select the listening interface; network exposure requires a token and
+`--public-url`.
+
+Serve state and its batched JSONL event journal live under
+`.pi/deepclause/serve/`; no legacy workspace initialization is required. Stable
+process/attempt IDs and saved launch definitions prepare for future restart;
+this version never automatically restarts a process. Work mode is not a sandbox
+or multi-tenant isolation. See [Serve](docs/SERVE.md) for configuration, API,
+security boundaries and limitations.
+
 ## Runtime and sandboxing
 
 **Engine.** DML is executed by **SWI-Prolog compiled to WebAssembly**

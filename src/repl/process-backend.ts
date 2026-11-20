@@ -14,6 +14,7 @@ export interface ProcessBackend {
   /** Optional async setup (starting a worker). */
   start?(): Promise<void>;
 
+  trace?(pid: Pid): Promise<import('../types.js').TraceEntry[]>;
   spawn(goal: string, options?: SpawnOptions): Promise<Pid>;
   /** Copy a message term into a process's mailbox. */
   send(to: Pid | string, messageTerm: unknown): void;

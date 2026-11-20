@@ -55,6 +55,9 @@ export interface ShellExecObserver {
 
 export class AgentVMManager {
   private vm: AgentVM | null = null;
+  private queue: Promise<void> = Promise.resolve();
+  private stopping: Promise<void> = Promise.resolve();
+  private generation = new AbortController();
   readonly kind = 'sandbox' as const;
 
   constructor(
@@ -73,17 +76,38 @@ export class AgentVMManager {
       throw abortError(signal.reason);
     }
 
+    // AgentVM has one command channel. Serialize callers (including processes)
+    // and let a queued caller cancel without terminating another caller's command.
+    const generation = this.generation.signal;
+    const effectiveSignal = signal ? AbortSignal.any([signal, generation]) : generation;
+    const job = this.queue.then(() => this.execExclusive(command, effectiveSignal, generation, observer, options));
+    this.queue = job.then(() => undefined, () => undefined);
+    if (!signal) return job;
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(abortError(signal.reason));
+      signal.addEventListener('abort', abort, { once: true });
+      job.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+      if (signal.aborted) abort();
+    });
+  }
+
+  private async execExclusive(
+    command: string,
+    signal: AbortSignal,
+    generation: AbortSignal,
+    observer?: ShellExecObserver,
+    options?: ShellExecOptions,
+  ): Promise<ShellExecResult> {
+    if (signal.aborted) throw abortError(signal.reason);
     const startedAt = Date.now();
     const timeoutMs = resolveShellTimeoutMs(options?.timeoutMs ?? this.defaultTimeoutMs);
-    const vm = await this.getVM();
-    observer?.onStart?.({ command, backend: this.kind, backendLabel: 'sandbox[agentvm]' });
 
     let timedOut = false;
     const result = await new Promise<Awaited<ReturnType<AgentVM['exec']>>>((resolve, reject) => {
       let settled = false;
       let timer: ReturnType<typeof setTimeout> | null = null;
       const cleanup = () => {
-        signal?.removeEventListener('abort', onAbort);
+        signal.removeEventListener('abort', onAbort);
         if (timer) {
           clearTimeout(timer);
           timer = null;
@@ -102,38 +126,44 @@ export class AgentVMManager {
         reject(error);
       };
       const onAbort = () => {
-        void this.dispose().catch(() => {});
-        finishReject(abortError(signal?.reason));
+        finishReject(abortError(signal.reason));
+        if (!generation.aborted) void this.dispose().catch(() => {});
       };
 
-      signal?.addEventListener('abort', onAbort, { once: true });
+      signal.addEventListener('abort', onAbort, { once: true });
       if (timeoutMs > 0) {
         timer = setTimeout(() => {
-          if (settled || signal?.aborted) return;
+          if (settled || signal.aborted) return;
           timedOut = true;
-          void this.dispose().catch(() => {});
           finishResolve({
             stdout: '',
             stderr: `Command timed out after ${timeoutMs}ms`,
             exitCode: 124,
           } as unknown as Awaited<ReturnType<AgentVM['exec']>>);
+          void this.dispose().catch(() => {});
         }, timeoutMs);
         timer.unref?.();
       }
-      void vm.exec(command)
+      void this.getVM(signal)
+        .then(vm => {
+          if (signal.aborted) throw abortError(signal.reason);
+          observer?.onStart?.({ command, backend: this.kind, backendLabel: 'sandbox[agentvm]' });
+          return vm.exec(command);
+        })
         .then((value) => {
-          if (signal?.aborted) {
+          if (signal.aborted) {
             finishReject(abortError(signal.reason));
             return;
           }
           finishResolve(value);
         })
         .catch((error) => {
-          if (signal?.aborted) {
+          if (signal.aborted) {
             finishReject(abortError(signal.reason));
             return;
           }
           finishReject(error);
+          if (!generation.aborted) void this.dispose().catch(() => {});
         });
     });
 
@@ -174,25 +204,34 @@ export class AgentVMManager {
   }
 
   async dispose(): Promise<void> {
-    if (this.vm) {
-      await this.vm.stop();
-      this.vm = null;
-    }
+    const vm = this.vm;
+    this.vm = null;
+    const previous = this.generation;
+    this.generation = new AbortController();
+    previous.abort(new Error('Sandbox was reset or disposed; pending commands were cancelled'));
+    if (vm) this.stopping = this.stopping.catch(() => {}).then(() => vm.stop());
+    await this.stopping;
   }
 
-  private async getVM(): Promise<AgentVM> {
+  private async getVM(signal: AbortSignal): Promise<AgentVM> {
+    await this.stopping;
+    if (signal.aborted) throw abortError(signal.reason);
     if (!AgentVMClass) {
       const mod = await import('deepclause-agentvm');
       AgentVMClass = mod.AgentVM;
     }
+    if (signal.aborted) throw abortError(signal.reason);
     if (!this.vm) {
-      this.vm = new AgentVMClass!({
+      const vm = new AgentVMClass!({
         network: this.network,
         mounts: { '/workspace': this.workspacePath },
       });
-      await this.vm.start();
-      await this.vm.exec('cd /workspace');
+      this.vm = vm;
+      await vm.start();
+      if (signal.aborted) throw abortError(signal.reason);
+      await vm.exec('cd /workspace');
     }
+    if (signal.aborted) throw abortError(signal.reason);
     return this.vm;
   }
 }

@@ -1,0 +1,247 @@
+/*
+ * Work sidebar — match the Develop harness tree (background, type scale,
+ * accent-soft selection) while keeping the Work-specific footer switcher.
+ */
+
+.work-head {
+  background: var(--bg);
+}
+.work-head-title {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+  gap: 8px;
+}
+.work-head-name {
+  font-size: 11.5px;
+  padding: 2px 8px;
+}
+
+.work-shell-side {
+  width: 320px;
+  flex: 0 0 320px;
+  padding: 0;
+  background: var(--bg);
+}
+.work-side-scroll {
+  padding: 8px 8px 14px;
+  gap: 16px;
+}
+.work-side-card {
+  gap: 2px;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: var(--accent-soft);
+}
+.work-side-card-name {
+  font-size: 13px;
+  font-weight: 600;
+  letter-spacing: 0;
+}
+.work-side-card-meta {
+  color: var(--faint);
+  font-size: 11px;
+}
+.work-side-new {
+  gap: 2px;
+  padding: 2px 4px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 600;
+}
+.work-side-new:hover {
+  background: var(--surface-hover);
+  color: var(--accent-hover);
+}
+.work-side-new svg { width: 11px; height: 11px; }
+
+.work-side-section { gap: 2px; }
+.work-side-head {
+  padding: 2px 6px;
+  color: var(--faint);
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.work-side-count { color: var(--faint); }
+.work-side-list { gap: 1px; }
+.work-side-item {
+  gap: 7px;
+  min-height: 0;
+  padding: 5px 6px;
+  border: 0;
+  border-radius: 7px;
+}
+.work-side-item:hover { background: var(--surface-hover); }
+.work-side-item.active {
+  border: 0;
+  background: var(--accent-soft);
+}
+.work-side-icon {
+  width: 20px;
+  height: 20px;
+  border-radius: 0;
+  background: none;
+  color: var(--accent);
+}
+.work-side-icon svg { width: 11px; height: 11px; }
+.work-side-copy { gap: 1px; }
+.work-side-name {
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.work-side-meta {
+  color: var(--faint);
+  font-size: 10.5px;
+}
+.work-side-status {
+  width: 7px;
+  height: 7px;
+  margin: 0 2px;
+}
+.work-side-empty {
+  padding: 4px 6px 6px;
+  font-size: 11.5px;
+}
+
+.work-side-foot {
+  padding: 6px 8px 10px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.work-side-switch {
+  gap: 8px;
+  padding: 7px 8px;
+  border-radius: 8px;
+  border-color: var(--border);
+  background: transparent;
+}
+.work-side-switch:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-hover);
+}
+.work-side-switch-label {
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+}
+.work-side-switch-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+.work-side-switch svg { color: var(--faint); }
+
+@media (pointer: coarse) {
+  .work-side-item { min-height: 44px; padding: 8px 6px; }
+  .work-side-switch { min-height: 44px; }
+  .work-side-new { min-height: 32px; padding: 4px 6px; }
+}
+
+@media (max-width: 860px) {
+  .work-shell-side {
+    width: min(86vw, 330px);
+    flex-basis: auto;
+  }
+}
+
+/* File argument picker for Work workflows. */
+.file-arg {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-height: 36px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel-2);
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.file-arg:hover { border-color: var(--border-strong); background: var(--surface-hover); }
+.file-arg svg { width: 15px; height: 15px; flex: none; color: var(--accent); }
+.file-arg span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picker-backdrop { z-index: 70; }
+.file-picker { width: min(520px, 94vw); }
+.file-picker-body { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.file-picker-search { width: 100%; }
+.file-picker-list { list-style: none; margin: 0; padding: 0; overflow: auto; display: flex; flex-direction: column; gap: 1px; min-height: 80px; max-height: 44vh; }
+.file-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 8px 7px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+}
+.file-picker-item:hover { background: var(--surface-hover); }
+.file-picker-item svg { width: 15px; height: 15px; color: var(--faint); flex: none; }
+.file-picker-copy { display: flex; flex-direction: column; gap: 1px; min-width: 0; }
+.file-picker-path { font-size: 12.5px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.file-picker-size { color: var(--faint); font-size: 10.5px; }
+.file-picker-footer { justify-content: flex-end; }
+@media (pointer: coarse) {
+  .file-picker-item { min-height: 44px; }
+  .file-arg { min-height: 44px; }
+}
+
+/* Match the Develop authoring surface: white work area beside the grey tree. */
+.work-main { background: var(--panel); }
+
+/* Visual shell editor. */
+.shell-editor { width: min(860px, 96vw); max-height: 92vh; }
+.shell-editor-body {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  overflow-y: auto;
+}
+.shell-editor-lead { margin: 0; line-height: 1.55; }
+.shell-editor-kind { display: flex; flex-direction: column; gap: 6px; }
+.shell-editor-kind .segmented { align-self: flex-start; }
+.shell-editor-kind p { margin: 0; }
+.shell-editor .field { margin-top: 0; }
+.shell-editor .field textarea { width: 100%; resize: vertical; }
+.shell-editor-workflows { display: flex; flex-direction: column; gap: 10px; margin-top: 4px; }
+.shell-editor-section-head { display: flex; align-items: flex-start; gap: 12px; }
+.shell-editor-section-head > div { flex: 1; }
+.shell-editor-section-head h3 { margin: 0 0 2px; font-size: 14px; }
+.shell-editor-section-head p { margin: 0; }
+.shell-editor-workflow-list { display: flex; flex-direction: column; gap: 10px; }
+.shell-editor-workflow {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--panel-2);
+}
+.shell-editor-workflow-head { display: flex; align-items: flex-end; gap: 8px; }
+.shell-editor-workflow-head .field { flex: 1; margin: 0; }
+.shell-editor-workflow-head .btn { margin-bottom: 1px; }
+.shell-editor-args { display: flex; flex-direction: column; gap: 6px; }
+.shell-editor-args-head { display: flex; align-items: center; gap: 8px; color: var(--faint); font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; }
+.shell-editor-args-head > span { flex: 1; }
+.shell-editor-arg { display: flex; align-items: center; gap: 6px; }
+.shell-editor-arg input { flex: 1; }
+.shell-editor-arg select { width: 120px; }
+.shell-editor-footer-note { color: var(--faint); font-size: 11.5px; }
+@media (max-width: 700px) {
+  .shell-editor-workflow-head { flex-wrap: wrap; }
+  .shell-editor-workflow-head .field { flex-basis: 100%; }
+  .shell-editor-workflow-head .btn { margin-left: auto; }
+  .shell-editor-arg select { width: 96px; }
+}
+.work-side-item.static { cursor: default; }
+.work-side-item.static:hover { background: transparent; }

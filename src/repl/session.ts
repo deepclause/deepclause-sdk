@@ -263,6 +263,9 @@ export interface DMLSessionOptions {
    * Worker (Node); a browser embedding supplies a Web Worker.
    */
   processWorkerFactory?: import('./worker-host.js').WorkerFactory;
+  /** Host-controlled registration, awaited before a process executes. */
+  onProcessLaunch?: (launch: import('./processes.js').ProcessLaunch) => Promise<void>;
+  validateWorkInputs?: (entry: import('../types.js').ShellWorkflow, inputs: Record<string, import('../work/index.js').WorkValue>) => Promise<void>;
   /** Human-in-the-loop channel for DML `input/2` / `exec(ask_user(...))`. */
   askUser?: (prompt: string, options?: string[]) => Promise<{ answer: string } | { cancelled: true }>;
   /**
@@ -318,6 +321,7 @@ export interface ProcessBinding {
 
 /** The child-session surface a process executor needs. */
 export interface ProcessSession {
+  trace?(): Promise<TraceEntry[]>;
   executeGoal(
     goal: string,
     limit?: number,
@@ -827,7 +831,7 @@ export class DMLSession {
         this.processBackend = host;
         return host;
       }
-      const executor = new DmlProcessExecutor(this, { onEvent });
+      const executor = new DmlProcessExecutor(this, { onEvent, beforeRun: this.openOptions.onProcessLaunch });
       this.processBackend = executor;
       return executor;
     })();
@@ -966,6 +970,24 @@ export class DMLSession {
     return this.processBackend?.processes() ?? [];
   }
 
+  processRuntimeSettings() {
+    return { trace: this.openOptions.trace, gasLimit: this.gasLimit, maxModelCalls: this.maxModelCalls,
+      registerLaunches: Boolean(this.openOptions.onProcessLaunch), modelCatalog: this.modelResolver?.catalog() };
+  }
+
+  async resolveProcessModel(spec: import('../types.js').ModelSpec): Promise<import('../types.js').ResolvedModel> {
+    if (!this.modelResolver) throw new Error('Model switching is not configured');
+    return this.modelResolver.resolve(spec);
+  }
+
+  async registerProcessLaunch(launch: import('./processes.js').ProcessLaunch): Promise<void> {
+    await this.openOptions.onProcessLaunch?.(launch);
+  }
+
+  async processTrace(pid: Pid): Promise<TraceEntry[]> {
+    return await this.processBackend?.trace?.(pid) ?? [];
+  }
+
   processInfo(pid: Pid): ProcessInfo | undefined {
     return this.processBackend?.info(pid);
   }
@@ -1078,8 +1100,8 @@ export class DMLSession {
   }
 
   /** Prompt the human on behalf of a worker's `input/2`. */
-  requestHumanInput(prompt: string): Promise<string | undefined> {
-    return this.requireInput(prompt);
+  requestHumanInput(prompt: string, choices?: string[], signal?: AbortSignal): Promise<string | undefined> {
+    return this.requireInput(prompt, choices, signal ? this.requestSignal(signal) : this.requestSignal());
   }
 
   // Accessors for building a worker's init data (see worker-host.ts).
@@ -2203,7 +2225,7 @@ export class DMLSession {
   private async getHarnessAgent(): Promise<HarnessAgent> {
     if (this.harnessAgent) return this.harnessAgent;
     const authoringTools = this.purpose === 'work'
-      ? createWorkAgentTools(this)
+      ? createWorkAgentTools(this, this.tools, this.toolPolicy)
       : createHarnessTools(this);
     const allowed = this.purpose !== 'work' && this.openOptions.authoringToolNames
       ? new Set(this.openOptions.authoringToolNames)
@@ -2988,6 +3010,10 @@ export class DMLSession {
     }
   }
 
+  async validateWorkInputs(entry: import('../types.js').ShellWorkflow, inputs: Record<string, import('../work/index.js').WorkValue>): Promise<void> {
+    await this.openOptions.validateWorkInputs?.(entry, inputs);
+  }
+
   /** Deterministic named invocation. This never asks a model which goal to run. */
   async *runWorkflow(name: string, inputs: Record<string, unknown> = {}, options: DMLQueryOptions = {}): AsyncGenerator<DMLEvent> {
     yield* this.exclusive('workflow', () => this.runWorkflowInner(name, inputs, options), options.signal);
@@ -3014,7 +3040,7 @@ export class DMLSession {
     let wake: (() => void) | undefined;
     let result: WorkResult | undefined;
     const operation = executeWorkEntry(entry, inputs,
-      goal => this.executeForeground(goal, 1, signal, event => { queue.push(event); wake?.(); wake = undefined; }, 'full'), signal)
+      goal => this.executeForeground(goal, 1, signal, event => { queue.push(event); wake?.(); wake = undefined; }, 'full'), signal, values => this.validateWorkInputs(entry, values))
       .then(value => { result = value; wake?.(); wake = undefined; });
     try {
       while (!result || queue.length) {

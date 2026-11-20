@@ -3,7 +3,7 @@
  * DeepClause CLI.
  *
  * Commands: init, set-model, show-model, list-models, run, repl, login,
- * logout, set-backend.
+ * logout, set-backend, serve.
  */
 
 import { Command } from 'commander';
@@ -14,6 +14,7 @@ import { run } from './run.js';
 import type { ModelSlot } from '../system/config/model-slots.js';
 import { registerReplCommand } from './repl.js';
 import { registerVisualizeCommand } from './visualize.js';
+import { registerServeCommand } from './serve.js';
 import { registerSetBackendCommand, setBackend } from './set-backend.js';
 import { registerLoginCommands } from './login.js';
 import { readFileSync } from 'fs';
@@ -28,6 +29,7 @@ const packageJson = JSON.parse(readFileSync(packageJsonPath, 'utf-8'));
 const version = packageJson.version;
 
 const program = new Command();
+registerServeCommand(program);
 
 program
   .name('deepclause')
@@ -389,7 +391,7 @@ function requiresInitializedWorkspace(argv: string[]): boolean {
     return true;
   }
 
-  return firstPositional !== 'init' && firstPositional !== 'help' && firstPositional !== 'repl';
+  return firstPositional !== 'init' && firstPositional !== 'help' && firstPositional !== 'repl' && firstPositional !== 'serve';
 }
 
 main().catch((error) => {
