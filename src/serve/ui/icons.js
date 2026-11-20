@@ -12,6 +12,7 @@ const paths = {
   diagram: ['M12 3v5M5 16v-5h14v5', 'M9 2h6v5H9zM2 16h6v6H2zM16 16h6v6h-6z'],
   trace: ['M4 4h6M4 12h6M4 20h6M14 4h6M14 12h6M14 20h6M7 4v16M17 4v16'],
   details: ['M4 6h16M4 12h16M4 18h16'],
+  info: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z', 'M12 11v6M12 7h.01'],
   tools: ['m14.7 6.3 3 3-9.4 9.4a2.1 2.1 0 0 1-3-3l9.4-9.4Z', 'M14 3a6 6 0 0 0-4 7l4 4a6 6 0 0 0 7-4l-4 1-4-4 1-4Z'],
 };
 export function icon(name) {

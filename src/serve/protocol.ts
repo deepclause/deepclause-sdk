@@ -1,8 +1,8 @@
 import type { DMLEvent, FormEventPayload, LLMBackendRequest, LLMBackendResponse, ToolDefinition } from '../types.js';
 import type { Pid, ProcessInfo, ProcessLaunch } from '../repl/processes.js';
-import type { WorkSnapshot, WorkSpec } from '../work/index.js';
+import type { WorkSnapshot, WorkSpec, WorkResult } from '../work/index.js';
 
-export const SERVE_PROTOCOL_VERSION = 1;
+export const SERVE_PROTOCOL_VERSION = 2;
 export interface RuntimeInit {
   protocol: number;
   sessionId: string;
@@ -11,6 +11,8 @@ export interface RuntimeInit {
   historyDir: string;
   snapshot?: WorkSnapshot;
   source?: string;
+  resume?: boolean;
+  sessionKind?: 'agent' | 'workflow';
   model: string;
   provider: 'openai' | 'anthropic' | 'google' | 'openrouter';
   gasLimit: number;
@@ -63,7 +65,13 @@ export interface ManagedProcess {
 }
 export interface SessionView {
   id: string;
+  kind: 'agent' | 'workflow';
   title: string;
+  titleSource?: 'default' | 'auto' | 'user' | 'workflow';
+  naming?: 'pending' | 'idle' | 'failed';
+  chatTurns?: number;
+  workflow?: { name: string; inputs?: Record<string, unknown>; status: string; finishedAt?: string; result?: WorkResult; legacy?: boolean };
+  continuation?: { at: string; notice: string; lostProcesses: Array<{ id: string; name: string; reason?: unknown }> };
   harness?: string;
   hash?: string;
   model?: string;

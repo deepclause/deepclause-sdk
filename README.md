@@ -694,7 +694,14 @@ deepclause serve writing.dml --backend env
 Open the printed token-bearing URL for the bundled Work interface. One pinned,
 validated `shell/1` is served with multiple independent sessions, background
 processes and logs, forms/input, traces and model-generated diagrams. Switching
-sessions or disconnecting the browser does not stop execution. The UI reuses
+sessions or disconnecting the browser does not stop execution. Agent conversations
+have automatic titles and restore saved memory when you send a new message; manual workflow
+starts create separate execution sessions named after their workflow. Continuation
+never restarts old processes. Assistant tools and host capabilities live in the
+**Info** modal beside **Processes**; **API** opens harness-specific curl/OpenAPI
+documentation. Select the base model with `--model`, or load a stored slot with
+`--harness [name]` (default `main`, from `.deepclause/repl` with
+`.pi/deepclause/repl` fallback). The UI reuses
 DeepClause web branding, styling and safe Markdown rendering. Bash is enabled for
 DML by default (`--no-tools` disables it); `host_tools: [bash]` explicitly exposes
 it to the Work assistant. There is no Develop/raw-goal HTTP API. Use `--host` and

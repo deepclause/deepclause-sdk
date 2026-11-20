@@ -19,6 +19,8 @@
       <span id="harness" class="work-head-name">DeepClause Work</span>
       <div class="header-spacer"></div>
       <span id="connection" class="pill connection" role="status" data-state="connecting">Connecting…</span>
+      <a href="/api-docs" class="btn ghost api-link" title="Harness API documentation">API</a>
+      <button id="info" class="btn ghost" aria-label="Harness info" title="Harness info" data-icon="info"><span class="header-action-label">Info</span></button>
       <button id="process-toggle" class="btn ghost" aria-expanded="false" aria-controls="process-section" data-icon="processes">Processes <span id="process-count" class="count">0</span></button>
     </header>
     <div id="warning-bar" class="error-banner" hidden><span id="warning" role="alert"></span><button id="dismiss-warning" class="btn ghost icon-only" aria-label="Dismiss notification" data-icon="close"></button></div>
@@ -27,22 +29,22 @@
       <aside id="sidebar" class="work-shell-side" aria-label="Workspace navigation">
         <div class="work-side-scroll">
           <div class="work-side-card">
-            <div class="work-side-card-head"><span id="workspace-name" class="work-side-card-name">Your workspace</span><button id="new-session" class="work-side-new" data-icon="plus">New</button></div>
+            <div class="work-side-card-head"><span id="workspace-name" class="work-side-card-name">Your workspace</span><button id="new-session" class="work-side-new" data-icon="plus">New agent</button></div>
             <span class="work-side-card-meta">A focused interface for your harness</span>
             <code id="snapshot" class="snapshot" title="Pinned deployment snapshot"></code>
           </div>
-          <section class="work-side-section"><div class="work-side-head"><span>Sessions</span><span id="session-count" class="work-side-count"></span></div><nav id="sessions" class="work-side-list" aria-label="Sessions"></nav></section>
+          <section class="work-side-section"><div class="work-side-head"><span>Agent conversations</span><span id="session-count" class="work-side-count"></span></div><nav id="sessions" class="work-side-list" aria-label="Agent conversations"></nav></section>
           <section class="work-side-section"><div class="work-side-head"><span>Workflows</span><span id="workflow-count" class="work-side-count"></span></div><div id="workflows" class="work-side-list"></div></section>
-          <section id="tool-section" class="work-side-section"><div class="work-side-head"><span>Assistant tools</span></div><div id="tools" class="work-side-list"></div></section>
-          <section class="work-side-section"><div class="work-side-head"><span>Host capabilities</span></div><div id="host-tools" class="work-side-list"></div></section>
+          <section class="work-side-section"><div class="work-side-head"><span>Workflow runs</span><span id="workflow-session-count" class="work-side-count"></span></div><nav id="workflow-sessions" class="work-side-list" aria-label="Workflow execution sessions"></nav></section>
         </div>
         <footer class="work-side-foot"><span class="dot"></span><p>Execution stays on the server.<br>Switch sessions or close this tab safely.</p></footer>
       </aside>
       <main class="work-main main">
         <div class="session-header">
-          <div class="session-heading"><h1 id="session-title">Work session</h1><span id="activity" class="pill" data-status="idle">Ready</span></div>
+          <div class="session-heading"><h1 id="session-title">Work</h1><span id="session-kind" class="pill subtle"></span><span id="activity" class="pill" data-status="idle">Ready</span></div>
           <div class="session-actions"><button id="details" class="btn ghost small" aria-pressed="false" data-icon="details">Details</button><button id="trace" class="btn ghost small" data-icon="trace">Trace</button><button id="rename" class="btn ghost icon-only" title="Rename session" aria-label="Rename session" data-icon="edit"></button><button id="close-session" class="btn ghost danger icon-only" title="Close session and stop its processes" aria-label="Close session" data-icon="trash"></button></div>
         </div>
+        <div id="session-notice" class="session-notice" role="status" hidden><span id="session-notice-text"></span><button id="new-agent-from-history" class="btn primary small" data-icon="plus" hidden>New agent conversation</button></div>
         <div id="transcript" class="chat-scroll" role="log" aria-label="Conversation" aria-live="polite" aria-relevant="additions text"></div>
         <div id="interactions" aria-label="Requested input"></div>
         <div class="run-actions"><button id="stop" class="btn danger small" data-icon="stop" hidden>Stop foreground</button><button id="resume" class="btn primary small" data-icon="play" hidden>Resume suspension</button></div>

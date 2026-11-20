@@ -17,18 +17,23 @@ try {
 uppercase(Text, Upper) :- string_upper(Text, Upper).
 launch(Result) :- spawn(background,P), term_string(P,Result).
 background :- output("background-start"), receive(_).
-shell(_{kind:agent,system:"Concise",host_tools:[],tools:[],welcome:"Browser smoke",workflows:[
+shell(_{kind:agent,system:"Concise",host_tools:[],tools:[_{name:"AgentUpper",description:"Uppercase assistant input",goal:"uppercase",inputs:[_{name:"Text",type:string}],outputs:[_{name:"Upper",type:string}]}],welcome:"Browser smoke",workflows:[
 _{name:"Uppercase",goal:"uppercase",inputs:[_{name:"Text",type:string}],outputs:[_{name:"Upper",type:string}]},
 _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
 ]}).`);
-  serve = await startServe({ workspace, file: 'example.dml', port: 0, model: 'smoke', provider: 'openai', backend: {
+  const serveOptions = { workspace, file: 'example.dml', port: 0, model: 'smoke', provider: 'openai', backend: {
     complete: async request => {
+      if (request.messages[0]?.content.includes('Generate a short session title')) return { text: 'Browser formatting discussion', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
+      if (request.messages.at(-1)?.content.includes('Continue the formatting discussion') && !request.messages.some(message => message.role === 'user' && message.content.includes('Show me a formatted answer'))) throw new Error('Conversation memory was not restored');
       const diagram = request.messages.some(message => message.content.includes('Mermaid'));
       const text = diagram ? '```mermaid\nflowchart TD\nA[Start] --> B[Done]\n```' : '## Hello browser\n\n**Ready** to work.\n\n```html\n<button onclick="window.__unsafe=true">Example only</button>\n```\n\n<script>window.__unsafe=true</script><img src=x onerror="window.__unsafe=true"><iframe srcdoc="unsafe"></iframe>';
       request.onText?.(text);
       return { text, usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } };
     },
-  } });
+  } };
+  serve = await startServe(serveOptions);
+  const api = async (route, body, method = body === undefined ? 'GET' : 'POST') => fetch(`${serve.url}/api/${route}`, { method, headers: { Authorization: `Bearer ${serve.token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, body: body === undefined ? undefined : JSON.stringify(body) }).then(response => response.json());
+  const agentId = (await api('sessions')).sessions[0].id;
   chrome = spawn(process.env.CHROME || 'google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--remote-debugging-port=0', `--user-data-dir=${profile}`, 'about:blank'], { stdio: ['ignore', 'ignore', 'pipe'] });
   let errors = ''; chrome.stderr.on('data', chunk => { errors = (errors + chunk).slice(-10000); });
   const wait = async (read, predicate, label, timeout = 30000) => {
@@ -57,17 +62,26 @@ _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
   await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   await call('Page.navigate', { url: `${serve.url}/#token=${serve.token}` });
   await wait(() => evaluate(`document.querySelectorAll('#sessions button').length`), count => count === 1, 'initial Work session');
-  await wait(() => evaluate(`document.querySelector('.brand-mark').naturalWidth > 0 && document.querySelector('#host-tools').textContent.includes('bash')`), Boolean, 'branding assets and bash capability');
+  await wait(() => evaluate(`document.querySelector('.brand-mark').naturalWidth > 0`), Boolean, 'branding assets');
+  if (!(await evaluate(`!document.querySelector('#sidebar #tools, #sidebar #host-tools') && !document.querySelector('#sidebar').textContent.includes('Assistant tools') && document.querySelector('#info').nextElementSibling.id === 'process-toggle'`))) throw new Error('Capabilities must be in Info only, beside Processes');
+  await evaluate(`document.querySelector('#info').click()`);
+  await wait(() => evaluate(`document.querySelector('#modal').open && document.querySelector('#modal #host-tools').textContent.includes('bash') && document.querySelector('#modal #tools').textContent.includes('AgentUpper')`), Boolean, 'Info modal with assistant tools and host capabilities');
+  if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT.replace(/\.png$/, '-info.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await evaluate(`document.querySelector('#modal-close').click()`);
   await evaluate(`document.fonts.ready`);
   if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT, Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await evaluate(`document.querySelector('#workflows .entry button').click()`);
   await wait(() => evaluate(`document.querySelector('#modal .workflow-form textarea') !== null`), Boolean, 'workflow dialog');
   await evaluate(`document.querySelector('#modal textarea').value='smoke'; document.querySelector('#modal form').requestSubmit()`);
   await wait(() => evaluate(`document.querySelector('#transcript').textContent`), text => text?.includes('SMOKE'), 'typed workflow result');
-  await wait(() => evaluate(`!document.querySelectorAll('#workflows .entry')[1].querySelector('button').disabled`), Boolean, 'foreground operation cleanup');
+  if (!(await evaluate(`document.querySelector('#chat').hidden && document.querySelector('#workflow-sessions button').textContent.includes('Uppercase') && document.querySelector('#session-kind').textContent.includes('Workflow')`))) throw new Error('Workflow did not create a distinct execution session');
+  if ((await api(`sessions/${agentId}`)).operation) throw new Error('Workflow changed the agent foreground');
+  await evaluate(`document.querySelector('#sessions button').click()`);
+  await wait(() => evaluate(`!document.querySelector('#chat').hidden && !document.querySelector('#message').disabled`), Boolean, 'agent conversation composer');
   await evaluate(`document.querySelector('#message').value='Show me a formatted answer'; document.querySelector('#chat').requestSubmit()`);
   await wait(() => evaluate(`document.querySelector('#transcript .markdown h2')?.textContent`), text => text === 'Hello browser', 'safe Markdown response');
   await wait(() => evaluate(`!document.querySelectorAll('#workflows .entry')[1].querySelector('button').disabled`), Boolean, 'chat cleanup');
+  await wait(() => evaluate(`document.querySelector('#sessions button').textContent.includes('Browser formatting discussion')`), Boolean, 'automatic agent title');
   if (!(await evaluate(`document.querySelectorAll('#transcript .markdown h2').length === 1 && !window.__unsafe && !document.querySelector('#transcript script, #transcript iframe, #transcript img, #transcript [onclick]')`))) throw new Error('Markdown was duplicated or executable HTML escaped sanitization');
   await evaluate(`document.querySelectorAll('#workflows .entry')[1].querySelector('button').click()`);
   await wait(() => evaluate(`document.querySelector('#modal').open`), Boolean, 'launch dialog');
@@ -84,19 +98,63 @@ _{name:"Launch",goal:"launch",inputs:[],outputs:[_{name:"Result",type:string}]}
   await evaluate(`document.querySelector('#modal-close').click(); document.querySelector('#new-session').click()`);
   await wait(() => evaluate(`document.querySelectorAll('#sessions button').length`), count => count === 2, 'second session');
   await wait(() => evaluate(`document.querySelectorAll('.process-row').length`), count => count === 0, 'independent session state');
-  await evaluate(`document.querySelector('#sessions button').click()`);
-  await wait(() => evaluate(`document.querySelectorAll('.process-row').length`), count => count > 0, 'switch back to live background process');
+  // Sending reopens a saved chat; viewing history must not start its runtime.
+  await api(`sessions/${agentId}/operations`, { kind: 'workflow', name: 'Launch', inputs: {} }); // Legacy low-level API remains supported.
+  await wait(() => api(`sessions/${agentId}`), value => !value?.operation && value.managedProcesses.length === 1, 'agent-owned service');
+  await api(`sessions/${agentId}`, undefined, 'DELETE');
+  await evaluate(`[...document.querySelectorAll('#sessions button')].find(button => button.textContent.includes('Browser formatting discussion')).click()`);
+  await wait(() => evaluate(`!document.querySelector('#continue-session') && !document.querySelector('#chat').hidden && !document.querySelector('#message').disabled && document.querySelector('#session-notice').textContent.includes('Send a message') && !document.querySelector('#workflows .entry button').disabled`), Boolean, 'saved agent with an editable composer, no extra Continue button and available workflows');
+  await evaluate(`document.querySelectorAll('#workflows .entry')[1].querySelector('button:nth-child(2)').click()`);
+  await wait(() => evaluate(`document.querySelector('.diagram-image') !== null`), Boolean, 'diagram available from archived history');
+  if ((await api(`sessions/${agentId}`)).state !== 'closed') throw new Error('Viewing history or a diagram reopened the agent without a message');
+  await evaluate(`document.querySelector('#modal-close').click(); document.querySelector('#message').value='Continue the formatting discussion'; document.querySelector('#chat').requestSubmit()`);
+  await wait(() => evaluate(`!document.querySelector('#message').disabled && document.querySelector('#session-notice').textContent.includes('NOT restarted')`), Boolean, 'send-to-reopen with process-loss warning');
+  await wait(() => evaluate(`document.querySelectorAll('#transcript .markdown h2').length`), count => count === 2, 'continued conversation memory and chat');
+  await wait(() => api(`sessions/${agentId}`), value => !value?.operation, 'continued chat cleanup');
+  await evaluate(`document.querySelector('a.api-link').click()`);
+  await wait(() => evaluate(`document.querySelector('#api-content')?.textContent`), text => text?.includes('/api/workflows/Uppercase/runs') && text.includes('curl') && text.includes('DC_SERVE_TOKEN'), 'harness-specific curl documentation');
+  if (await evaluate(`document.querySelector('#api-auth').hidden === false || document.querySelector('#api-content').textContent.includes(${JSON.stringify(serve.token)})`)) throw new Error('API docs lost tab authentication or exposed a bearer secret');
+  await evaluate(`document.querySelector('a.btn[href="/"]').click()`);
+  await wait(() => evaluate(`document.querySelectorAll('#workflow-sessions button').length`), count => count === 2, 'return from API documentation');
+  await evaluate(`[...document.querySelectorAll('#workflow-sessions button')].find(button => button.textContent.includes('Launch')).click()`);
+  await wait(() => evaluate(`document.querySelectorAll('.process-row').length`), count => count > 0, 'switch back to unaffected workflow background process');
   if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT.replace(/\.png$/, '-work.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
   await call('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
   await evaluate(`document.querySelector('#dock-close').click(); document.querySelector('#sidebar-toggle').click()`);
   await wait(() => evaluate(`!document.querySelector('#sidebar').inert && document.querySelector('#sidebar').getBoundingClientRect().left >= -1`), Boolean, 'mobile navigation drawer');
-  await evaluate(`document.querySelector('#sessions button').click(); document.querySelector('#process-toggle').click()`);
+  await evaluate(`[...document.querySelectorAll('#workflow-sessions button')].find(button => button.textContent.includes('Launch')).click(); document.querySelector('#process-toggle').click()`);
   await wait(() => evaluate(`!document.querySelector('#process-section').inert && document.querySelector('#process-section').getBoundingClientRect().right <= innerWidth + 1 && document.documentElement.scrollWidth <= innerWidth`), Boolean, 'mobile process panel without horizontal overflow');
   await evaluate(`document.querySelector('#dock-close').click()`);
   await wait(() => evaluate(`document.querySelector('#sidebar').getBoundingClientRect().right <= 1 && getComputedStyle(document.querySelector('#process-section')).display === 'none'`), Boolean, 'mobile panels fully dismissed');
   if (process.env.SERVE_SCREENSHOT) await fs.writeFile(process.env.SERVE_SCREENSHOT.replace(/\.png$/, '-mobile.png'), Buffer.from((await call('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+  await evaluate(`document.querySelector('#info').click()`);
+  await wait(() => evaluate(`document.querySelector('#modal').open && document.querySelector('#modal #host-tools').textContent.includes('bash')`), Boolean, 'mobile Info modal');
+  await evaluate(`document.querySelector('#modal-close').click()`);
+  await call('Emulation.setDeviceMetricsOverride', { width: 320, height: 740, deviceScaleFactor: 1, mobile: true });
+  if (!(await evaluate(`document.documentElement.scrollWidth <= innerWidth`))) throw new Error('Narrow header overflowed after adding Info');
+  // The same program loaded as a named slot must not strand file-labelled chats.
+  const reopenOptions = { ...serveOptions, port: serve.address.port, token: serve.token, harness: 'main' };
+  await serve.close(); serve = await startServe(reopenOptions);
+  await call('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  await call('Page.reload');
+  await wait(() => evaluate(`document.querySelectorAll('#sessions button').length`), count => count >= 3, 'session list after deployment alias change');
+  await evaluate(`[...document.querySelectorAll('#sessions button')].find(button => button.textContent.includes('Browser formatting discussion')).click()`);
+  await wait(() => evaluate(`!document.querySelector('#message').disabled && document.querySelector('#harness').textContent === 'main' && !document.querySelector('#continue-session')`), Boolean, 'editable saved chat despite file/name alias');
+  await evaluate(`document.querySelector('#message').value='Continue the formatting discussion'; document.querySelector('#chat').requestSubmit()`);
+  await wait(() => evaluate(`document.querySelectorAll('#transcript .markdown h2').length`), count => count === 3, 'restored conversation after alias change');
+  await wait(() => api(`sessions/${agentId}`), value => !value?.operation, 'alias chat cleanup');
+  // A real code/contract change must explain the restriction and offer New agent.
+  await serve.close();
+  const program = await fs.readFile(path.join(workspace, 'example.dml'), 'utf8');
+  await fs.writeFile(path.join(workspace, 'example.dml'), program.replace('system:"Concise"', 'system:"Updated program"'));
+  serve = await startServe(reopenOptions); await call('Page.reload');
+  await wait(() => evaluate(`document.querySelectorAll('#sessions button').length`), count => count >= 4, 'session list after genuine program change');
+  await evaluate(`[...document.querySelectorAll('#sessions button')].find(button => button.textContent.includes('Browser formatting discussion')).click()`);
+  await wait(() => evaluate(`document.querySelector('#message').disabled && !document.querySelector('#new-agent-from-history').hidden && document.querySelector('#session-notice').textContent.includes('current deployment') && !document.querySelector('#continue-session')`), Boolean, 'read-only history with explicit program mismatch, not a dead Continue button');
+  await evaluate(`document.querySelector('#new-agent-from-history').click()`);
+  await wait(() => evaluate(`!document.querySelector('#message').disabled && document.querySelector('#session-notice').hidden`), Boolean, 'working New agent action from incompatible history');
   if (browserErrors.length) throw new Error('Browser exceptions: ' + browserErrors.join(', '));
-  console.log('Serve browser smoke passed: branding, safe Markdown/streaming, workflow, process/logs, root/process traces, diagram, multiple sessions, mobile drawers.');
+  console.log('Serve browser smoke passed: branding, Info-only capabilities, safe Markdown/streaming, named agents and separate workflow runs, process/logs, traces, archived diagrams, send-to-reopen/memory/process-loss warning, authenticated curl docs, mobile drawers, narrow header, file/name alias continuation, and actionable genuine program-mismatch history.');
 } finally {
   socket?.close();
   chrome?.kill('SIGKILL');

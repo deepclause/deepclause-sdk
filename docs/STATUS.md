@@ -11,7 +11,11 @@ A snapshot of what DeepClause SDK is today.
 - **`deepclause serve <file>`** — Work-only HTTP host with multiple worker-owned
   sessions, background process/log panels, traces, diagrams and a batched JSONL
   journal. Private state defaults to `.pi/deepclause/serve`; restart-ready launch
-  metadata is recorded, but automatic/manual process restart is deferred. See
+  metadata is recorded, but automatic/manual process restart is deferred. Agent
+  conversations can explicitly restore saved memory (never processes), receive
+  model-generated titles, and are distinct from named workflow execution sessions.
+  The Info modal holds capabilities/tools; bundled API docs generate curl/OpenAPI
+  for the pinned harness. `--model` and `--harness [name]` are supported. See
   [Serve](./SERVE.md).
 - **`deepclause visualize <file> -g P/A`** — a Mermaid diagram of a harness skill.
 - **TypeScript SDK** — `createDeepClause` (embed the runtime), `createHarnessRepl`

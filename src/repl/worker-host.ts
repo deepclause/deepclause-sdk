@@ -9,6 +9,7 @@
 
 import { Worker } from 'node:worker_threads';
 import { existsSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
 import type { LLMBackendRequest, LLMBackendResponse } from '../types.js';
@@ -108,7 +109,9 @@ export class RemoteProcessHost implements ProcessBackend {
     const init: WorkerInitData = {
       protocolVersion: WORKER_PROTOCOL_VERSION,
       workspacePath: this.session.workspacePathValue(),
-      sessionId: `${this.session.getSessionId()}__w`,
+      // A reloaded parent has the same persistent ID, but its old pids/mailboxes
+      // are dead. Never let a new worker's p1 alias a previous worker's p1.
+      sessionId: `${this.session.getSessionId()}__w_${randomUUID().replace(/-/g, '')}`,
       harnessText: snapshot.text,
       harnessVersion: snapshot.version,
       model: this.session.modelId(),

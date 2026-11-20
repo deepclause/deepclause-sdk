@@ -207,4 +207,35 @@ dialog::backdrop { background: rgba(20,22,28,.35); backdrop-filter: blur(3px); }
   .human-form { padding: 13px; }
   .modal-body { padding: 18px; }.modal-body input, .modal-body textarea, .human-form input { font-size: 16px; }
 }
+.session-notice { display: flex; align-items: center; gap: 14px; padding: 13px 26px; flex: none; max-height: 160px; overflow: auto; border-bottom: 1px solid var(--border); background: var(--accent-soft); color: var(--dim); font-size: 11px; line-height: 1.7; }
+.session-notice > span { flex: 1; overflow-wrap: anywhere; }
+.session-notice > button { flex: none; }
+.session-notice.process-loss { background: rgba(180,83,9,.08); }
+#session-kind { font-size: 9px; }
+.operation-note.continued { color: var(--accent); line-height: 1.8; }
+.harness-info { width: 100%; min-width: 0; }
+.harness-info h3 { margin: 20px 0 12px; font-size: 13px; }
+.harness-info .work-side-list { display: flex; flex-direction: column; gap: 8px; }
+.harness-info > p { overflow-wrap: anywhere; }
+.harness-info > p:last-child { margin-top: 20px; }
+.api-docs .brand { text-decoration: none; color: inherit; }
+.api-docs-scroll { flex: 1; overflow: auto; background: var(--panel); }
+.api-docs-content { max-width: 1000px; margin: auto; padding: 42px 30px; }
+.api-docs-content h1 { font-size: 30px; letter-spacing: -.04em; margin: 10px 0 14px; }
+.api-docs-content h2 { font-size: 18px; margin: 30px 0 12px; }
+.api-docs-content p { font-size: 12px; line-height: 1.9; }
+.api-docs-content .eyebrow { color: var(--accent); font-size: 11px; text-transform: uppercase; letter-spacing: .1em; }
+.api-toc { display: flex; flex-wrap: wrap; gap: 8px 18px; margin: 26px 0; }
+.api-toc a { color: var(--accent); font-size: 11px; text-decoration: none; }
+.api-endpoint { border-top: 1px solid var(--border); padding-bottom: 20px; scroll-margin-top: 20px; }
+.api-route { color: var(--accent); font: 12px var(--font-mono); overflow-wrap: anywhere; }
+.api-docs-content pre { overflow: auto; font: 11px/1.9 var(--font-mono); }
+@media (max-width: 600px) {
+  .session-notice { padding: 10px 12px; flex-wrap: wrap; gap: 8px; }
+  .session-notice > span { flex-basis: 100%; }
+  #session-kind { display: none; }
+  #info, .api-link { font-size: 10px; padding: 6px; gap: 4px; }
+  .api-docs-content { padding: 28px 18px; }
+}
+@media (max-width: 380px) { #info .header-action-label { display: none; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { scroll-behavior: auto !important; animation: none !important; transition: none !important; } }

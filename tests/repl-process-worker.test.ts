@@ -143,6 +143,13 @@ async function startHost(): Promise<{
 }
 
 describe('RemoteProcessHost', () => {
+  it('gives each worker incarnation a fresh pid namespace even for the same persisted parent', async () => {
+    const first = await startHost(); const second = await startHost();
+    try {
+      expect(first.log.init?.sessionId).toMatch(/^s__w_[a-f0-9]{32}$/);
+      expect(first.log.init?.sessionId).not.toBe(second.log.init?.sessionId);
+    } finally { await first.host.shutdown(); await second.host.shutdown(); }
+  });
   it('sends the protocol version, so a stale worker build fails loudly', async () => {
     const { host, log } = await startHost();
     await host.spawn('keeper', { name: 'keeper' });

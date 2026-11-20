@@ -90,18 +90,20 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
     expect((await request(`sessions/${other}`)).value.state).toBe('ready');
   }, 60000);
 
-  it('enables real bash for DML, children and explicitly declared assistant host tools, with an opt-out', async () => {
+  it.each([false, true])('enables real bash for DML, children and assistant tools with sandbox=%s, with an opt-out', async sandbox => {
     let calls = 0;
-    const source = SOURCE.replace('host_tools:[]', 'host_tools:[bash]')
-      .replace('uppercase(Text, Upper) :- string_upper(Text, Upper).', 'uppercase(Text, Upper) :- string_upper(Text, Upper). shell_command(Text) :- exec(bash(command:"printf manual-bash"), R), get_dict(stdout,R,Text).')
+    const source = (sandbox ? ':- require_sandbox.\n' : '') + SOURCE.replace('host_tools:[]', 'host_tools:[bash]')
+      .replace('uppercase(Text, Upper) :- string_upper(Text, Upper).', `uppercase(Text, Upper) :- string_upper(Text, Upper). shell_command(Text) :- exec(bash(command:"${sandbox ? 'test -f /etc/alpine-release && ' : ''}printf manual-bash"), R), get_dict(stdout,R,Text).`)
       .replace('background :- output("background-start"), receive(_).', 'background :- exec(bash(command:"printf background-bash > background.txt"),_), output("background-start"), receive(_).')
       .replace('_{name:"Uppercase",goal:', '_{name:"Shell",goal:"shell_command",inputs:[],outputs:[_{name:"Text",type:string}]}, _{name:"Uppercase",goal:');
-    const { request, id, workspace } = await setup({ backend: { complete: async request => {
+    const { serve, request, id, workspace } = await setup({ sandbox, requireSandbox: sandbox, backend: { complete: async request => {
       expect(request.tools?.some(tool => tool.name === 'bash')).toBe(true);
+      if (sandbox) expect(request.tools?.find(tool => tool.name === 'bash')?.description).toContain('AgentVM');
       expect(request.tools?.some(tool => ['define', 'execute', 'reference'].includes(tool.name))).toBe(false);
       return ++calls === 1 ? { text: '', toolCalls: [{ id: 'bash-call', name: 'bash', arguments: { command: 'printf assistant-bash > assistant.txt' } }] } : { text: 'Bash completed.' };
     } } }, source);
     expect((await request('harness')).value.capabilities.tools).toEqual(['bash']);
+    if (sandbox) expect((await request('harness')).value.capabilities).toMatchObject({ sandbox: true, executionBackend: 'agentvm' });
     await request(`sessions/${id}/operations`, { kind: 'workflow', name: 'Shell', inputs: {} });
     await until(() => request(`sessions/${id}`), result => !result.value.operation);
     const events = (await request(`events/history?sessionId=${id}`)).value.events;
@@ -109,11 +111,15 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
     expect(calls).toBe(0);
     await request(`sessions/${id}/operations`, { kind: 'workflow', name: 'Launch', inputs: {} });
     await until(() => fs.readFile(path.join(workspace, 'background.txt'), 'utf8').catch(() => ''), text => text === 'background-bash');
+    if (sandbox) {
+      const registry = JSON.parse(await fs.readFile(path.join(serve.stateDir, 'sessions', id, 'processes.json'), 'utf8'));
+      expect(registry.processes[0].launch.policy.executionBackend).toBe('agentvm');
+    }
     await until(() => request(`sessions/${id}`), result => !result.value.operation);
     await request(`sessions/${id}/operations`, { kind: 'chat', text: 'Run bash.' });
     await until(() => request(`sessions/${id}`), result => !result.value.operation);
     expect(await fs.readFile(path.join(workspace, 'assistant.txt'), 'utf8')).toBe('assistant-bash'); expect(calls).toBe(2);
-    const disabled = await setup({ tools: [], backend: { complete: async request => { expect(request.tools?.some(tool => tool.name === 'bash')).toBe(false); return { text: 'Bash unavailable.' }; } } }, source);
+    const disabled = await setup({ sandbox, requireSandbox: sandbox, tools: [], backend: { complete: async request => { expect(request.tools?.some(tool => tool.name === 'bash')).toBe(false); return { text: 'Bash unavailable.' }; } } }, source);
     expect((await disabled.request('harness')).value.capabilities.tools).toEqual([]);
     await disabled.request(`sessions/${disabled.id}/operations`, { kind: 'workflow', name: 'Shell', inputs: {} });
     await until(() => disabled.request(`sessions/${disabled.id}`), result => !result.value.operation);

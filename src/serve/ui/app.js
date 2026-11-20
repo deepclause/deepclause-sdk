@@ -68,9 +68,11 @@ async function api(url, body, method = body === undefined ? 'GET' : 'POST') {
   return result;
 }
 const current = () => sessions.find(session => session.id === selected);
+const canReopen = session => session?.kind === 'agent' && ['closed', 'interrupted'].includes(session.state) && session.hash === spec?.hash && spec?.shell.kind === 'agent';
+const canMessage = session => session?.kind === 'agent' && (session.state === 'ready' || canReopen(session));
 async function refresh() {
   const result = await api('sessions'); sessions = result.sessions;
-  if (!sessions.some(session => session.id === selected)) selected = sessions.find(session => session.state === 'ready')?.id || sessions[0]?.id;
+  if (!sessions.some(session => session.id === selected)) selected = sessions.find(session => session.kind === 'agent' && session.state === 'ready')?.id || sessions.at(-1)?.id;
   render();
 }
 function scheduleRefresh() { if (!refreshTimer) refreshTimer = setTimeout(() => { refreshTimer = undefined; void refresh().catch(showError); }, 150); }
@@ -84,8 +86,8 @@ function accept(event, redraw = true) {
     list.sort((a, b) => a.seq - b.seq);
     events.set(event.sessionId, list);
   }
-  if (redraw && event.kind === 'diagram_finished' && event.sessionId === selected && diagramJob?.id === event.operationId) { diagramJob = undefined; void showDiagram(event.payload).catch(showError); }
-  if (redraw && event.kind === 'diagram_failed' && event.sessionId === selected && diagramJob?.id === event.operationId) { diagramJob = undefined; showError(event.payload.error); }
+  if (redraw && event.kind === 'diagram_finished' && diagramJob?.id === event.operationId) { diagramJob = undefined; void showDiagram(event.payload).catch(showError); }
+  if (redraw && event.kind === 'diagram_failed' && diagramJob?.id === event.operationId) { diagramJob = undefined; showError(event.payload.error); }
   if (redraw && event.sessionId === selected) scheduleDraw();
   if (redraw && !['runtime', 'process_event', 'usage'].includes(event.kind)) scheduleRefresh();
 }
@@ -108,8 +110,10 @@ async function selectSession(id) {
 }
 const terminal = state => ['done', 'crashed', 'killed', 'interrupted'].includes(state);
 function sessionState(session) {
+  if (session.state === 'opening') return 'Opening';
   if (session.state === 'interrupted') return 'Interrupted';
-  if (session.state !== 'ready') return 'History';
+  if (session.kind === 'workflow' && !['pending', 'running'].includes(session.workflow?.status)) return ({ succeeded: 'Succeeded', failed: 'Failed', cancelled: 'Cancelled', suspended: 'Suspended', interrupted: 'Interrupted', history: 'Saved workflow session' })[session.workflow?.status] || 'Finished';
+  if (session.state !== 'ready') return session.kind === 'agent' ? 'Saved chat' : 'Saved run';
   if (session.inputs.length || session.forms.length) return 'Input needed';
   if (session.suspended) return 'Suspended';
   return session.operation ? 'Working' : 'Ready';
@@ -121,35 +125,52 @@ function sidebarItem(title, subtitle, glyph) {
 }
 function render() {
   const session = current();
-  const key = JSON.stringify([selected, sessions.map(item => [item.id, item.title, sessionState(item), item.processes.filter(process => !terminal(process.state)).length])]);
+  const key = JSON.stringify([selected, sessions.map(item => [item.id, item.kind, item.title, item.naming, sessionState(item), item.processes.filter(process => !terminal(process.state)).length])]);
   if (key !== sessionKey) {
     sessionKey = key;
-    $('#sessions').replaceChildren(...sessions.map(item => {
+    const navigationItem = item => {
       const liveCount = item.processes.filter(process => !terminal(process.state)).length;
       const state = sessionState(item);
       const node = button('', () => selectSession(item.id), undefined, 'session work-side-item' + (item.id === selected ? ' active' : ''));
-      node.append(...sidebarItem(item.title, `${state}${liveCount ? ` · ${liveCount} active process${liveCount === 1 ? '' : 'es'}` : ''}`, 'chat'));
+      node.append(...sidebarItem(item.title, `${state}${liveCount ? ` · ${liveCount} active process${liveCount === 1 ? '' : 'es'}` : ''}${item.naming === 'pending' ? ' · naming…' : ''}`, item.kind === 'workflow' ? 'play' : 'chat'));
       node.setAttribute('aria-current', item.id === selected ? 'true' : 'false');
       const dot = el('span', undefined, `work-side-status ${state === 'Working' ? 'busy' : state === 'Input needed' ? 'waiting' : state === 'Interrupted' ? 'error' : ''}`); node.append(dot);
       return node;
-    }));
+    };
+    $('#sessions').replaceChildren(...sessions.filter(item => item.kind === 'agent').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(navigationItem));
+    $('#workflow-sessions').replaceChildren(...sessions.filter(item => item.kind === 'workflow').sort((a, b) => b.createdAt.localeCompare(a.createdAt)).map(navigationItem));
+    if (!$('#sessions').children.length) $('#sessions').append(el('p', spec?.shell.kind === 'agent' ? 'Start a new agent conversation' : 'Workflow-only harness', 'work-side-empty'));
+    if (!$('#workflow-sessions').children.length) $('#workflow-sessions').append(el('p', 'Run a workflow to start its own session', 'work-side-empty'));
   }
-  $('#session-count').textContent = sessions.length;
+  $('#session-count').textContent = sessions.filter(item => item.kind === 'agent').length;
+  $('#workflow-session-count').textContent = sessions.filter(item => item.kind === 'workflow').length;
+  $('#new-session').hidden = spec?.shell.kind !== 'agent';
+  $('#session-kind').textContent = session ? session.kind === 'agent' ? 'Agent' : 'Workflow execution' : '';
+  $('#session-kind').hidden = !session;
   $('#session-title').textContent = session?.title || 'Select a session';
-  $('#harness').textContent = session?.harness || spec?.harness || 'Workspace';
-  $('#workspace-name').textContent = session?.harness || spec?.harness || 'Your workspace';
+  $('#harness').textContent = spec?.harness || session?.harness || 'Workspace';
+  $('#workspace-name').textContent = spec?.harness || session?.harness || 'Your workspace';
   $('#snapshot').textContent = spec ? `snapshot ${(session?.hash || spec.hash).slice(0, 12)}` : '';
   const ready = session?.state === 'ready';
   const status = session ? sessionState(session) : 'Connecting';
   $('#activity').textContent = status; $('#activity').dataset.status = status === 'Interrupted' ? 'error' : ['Working', 'Input needed', 'Suspended'].includes(status) ? 'working' : 'idle';
-  $('#chat').hidden = spec?.shell.kind !== 'agent' || !ready;
-  $('#chat button').disabled = sending || !ready || Boolean(session?.operation) || session?.suspended;
-  $('#chat-state').textContent = session?.operation ? 'Assistant is working…' : 'Work assistant';
-  for (const action of document.querySelectorAll('.entry button:last-child')) action.disabled = !ready;
-  for (const action of document.querySelectorAll('#workflows .entry button:first-child')) action.disabled = !ready || Boolean(session?.operation) || session?.suspended;
+  const agent = session?.kind === 'agent';
+  const savedAgent = agent && ['closed', 'interrupted'].includes(session.state);
+  const compatible = canReopen(session);
+  $('#chat').hidden = !agent;
+  $('#message').disabled = !canMessage(session);
+  $('#message').placeholder = compatible ? 'Send a message to continue this saved conversation…' : 'Ask your assistant, or choose a workflow…';
+  $('#chat button').disabled = sending || !canMessage(session) || Boolean(session?.operation) || session?.suspended;
+  $('#chat-state').textContent = savedAgent ? compatible ? sending ? 'Reopening saved conversation…' : 'Send a message to continue · old processes stay stopped' : 'Read-only history' : session?.operation ? 'Assistant is working…' : 'Work assistant';
+  $('#session-notice').hidden = !savedAgent && !session?.continuation && !session?.workflow?.legacy;
+  const interruptedCount = session?.managedProcesses.filter(process => process.state === 'interrupted').length || 0;
+  const unavailable = spec?.shell.kind !== 'agent' ? 'The current deployment is workflow-only. This saved agent conversation is read-only; choose a workflow to start a new execution.' : !session?.hash ? 'This saved chat has no deployment fingerprint, so it cannot safely be reopened. Its history is preserved.' : `This saved chat uses program ${session.hash.slice(0, 12)}, but the current deployment is ${spec?.hash.slice(0, 12)}. Its history is preserved; start a new agent conversation to use the current program.`;
+  $('#session-notice-text').textContent = session?.workflow?.legacy ? 'Legacy workflow session: this history may contain several past runs. Starting a workflow now creates its own isolated execution session.' : savedAgent ? compatible ? `Saved agent conversation. Send a message to restore its memory and continue. Previous managed processes will NOT restart${interruptedCount ? ` (${interruptedCount} interrupted)` : ''}.` : unavailable : `${session?.continuation?.notice || ''}${session?.continuation?.lostProcesses.length ? ` Previous processes: ${session.continuation.lostProcesses.map(process => process.name).join(', ')}.` : ''}`;
+  $('#new-agent-from-history').hidden = !savedAgent || compatible || spec?.shell.kind !== 'agent';
+  $('#session-notice').classList.toggle('process-loss', Boolean(session?.continuation?.lostProcesses.length));
   $('#stop').hidden = !session?.operation; $('#stop').disabled = !session?.operation;
   $('#resume').hidden = !session?.suspended; $('#resume').disabled = !ready || Boolean(session?.operation);
-  $('#rename').disabled = !ready; $('#close-session').disabled = !ready && session?.state !== 'interrupted';
+  $('#rename').disabled = !ready || !agent; $('#close-session').disabled = !ready && session?.state !== 'interrupted';
   $('#trace').disabled = !session;
   $('#identity').textContent = spec ? `${session?.provider || spec.provider}/${session?.model || spec.model}${session ? ` · ↑${session.usage.inputTokens.toLocaleString()} ↓${session.usage.outputTokens.toLocaleString()} tokens` : ''}` : '';
   renderTranscript(); renderInteractions(); renderProcesses();
@@ -171,7 +192,7 @@ function workflowResult(workflow) {
 }
 function renderTranscript() {
   const transcript = $('#transcript'); const session = current();
-  const list = (events.get(selected) || []).filter(record => ['operation_started', 'runtime', 'diagram_finished', 'operation_finished', 'session_interrupted'].includes(record.kind));
+  const list = (events.get(selected) || []).filter(record => ['operation_started', 'runtime', 'diagram_finished', 'operation_finished', 'session_interrupted', 'session_continued'].includes(record.kind));
   const key = `${selected}:${list.at(-1)?.seq}:${details}:${session?.operation?.id}:${session?.state}:${Boolean(spec)}`;
   if (key === transcriptKey) return; transcriptKey = key;
   const atBottom = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 60;
@@ -197,12 +218,13 @@ function renderTranscript() {
       } else if (details && !['form', 'usage'].includes(event.type)) { flush(); nodes.push(el('div', `${event.type}: ${event.content || event.toolSummary || event.toolName || event.taskDescription || ''}`, 'technical')); }
     } else if (record.kind === 'diagram_finished') { flush(); nodes.push(button(`View diagram: ${record.payload.entry}`, () => showDiagram(record.payload), 'diagram', 'btn small')); }
     else if (record.kind === 'operation_finished') { flush(); nodes.push(el('div', `Operation ${record.payload.status}`, `operation-note ${record.payload.status}`)); }
+    else if (record.kind === 'session_continued') { flush(); nodes.push(el('div', record.payload.notice, 'operation-note continued')); }
     else if (record.kind === 'session_interrupted') { flush(); nodes.push(el('div', record.payload.reason, 'message error')); }
   }
   flush();
   if (!nodes.length) {
     const welcome = el('div', undefined, 'work-welcome');
-    welcome.append(el('div', undefined, 'welcome-mark'), el('span', 'Your harness. Ready to work.', 'eyebrow'), el('h2', spec?.harness || 'Welcome to DeepClause'), markdown(spec?.shell.welcome || 'Choose a workflow from the sidebar, or start a conversation.'), el('p', 'Workflows run exactly as declared. Background processes keep working when you leave.', 'welcome-hint')); nodes.push(welcome);
+    welcome.append(el('div', undefined, 'welcome-mark'), el('span', 'Your harness. Ready to work.', 'eyebrow'), el('h2', spec?.harness || 'Welcome to DeepClause'), markdown(spec?.shell.welcome || 'Start an agent conversation, or choose a workflow to create a dedicated execution session.'), el('p', 'Workflows run exactly as declared. Background processes keep working when you leave.', 'welcome-hint')); nodes.push(welcome);
   }
   if (session?.operation) { const busy = el('div', undefined, 'thinking-indicator'); busy.append(el('span', undefined, 'spinner'), document.createTextNode('Working in this session…')); nodes.push(busy); }
   transcript.replaceChildren(...nodes);
@@ -305,7 +327,7 @@ function renderProcesses() {
       const row = el('div', undefined, 'process-row' + (processSelections.get(selected) === process.processId ? ' selected' : ''));
       const name = button(process.name, () => { processSelections.set(selected, process.processId); renderProcesses(); }, undefined, 'btn name'); name.title = process.name;
       const state = el('span', process.state, 'process-state'); state.dataset.state = process.state;
-      row.append(name, state, el('small', `${(process.registeredAs || []).join(', ')}${process.currentActivity ? ' · ' + process.currentActivity : ''} · queue ${process.mailboxDepth || 0} · ${process.usage?.totalTokens || 0} tokens`));
+      row.append(name, state, el('small', process.mailboxDepth === undefined ? 'Saved process record · live details unavailable' : `${(process.registeredAs || []).join(', ')}${process.currentActivity ? ' · ' + process.currentActivity : ''} · queue ${process.mailboxDepth} · ${process.usage?.totalTokens || 0} tokens`));
       row.append(button('Trace', () => showTrace(process.processId), 'trace', 'btn small'));
       if (session.state === 'ready' && !terminal(process.state)) row.append(button('Stop', async () => { if (confirm('Stop this process? Linked processes may also stop. A hard-stop fallback interrupts this entire session.')) { await api(`sessions/${session.id}/processes/${process.processId}/stop`, {}); await refresh(); } }, 'stop', 'btn small danger'));
       return row;
@@ -382,24 +404,22 @@ async function showDiagram(result) {
 }
 async function diagramFor(entry) {
   const sessionId = selected;
-  const result = await api(`sessions/${sessionId}/diagrams`, { entry });
+  const result = await api('diagrams', { entry, ...(sessionId ? { sessionId } : {}) });
   if (result.cached) { await showDiagram(result.diagram); return; }
   diagramJob = { id: result.operationId, sessionId };
-  const root = el('div'); root.append(el('p', 'Generating a model-assisted diagram…'), button('Cancel generation', () => api(`sessions/${sessionId}/diagrams/${result.operationId}/cancel`, {})));
+  const root = el('div'); root.append(el('p', 'Generating a model-assisted diagram…'), button('Cancel generation', () => api(`diagrams/jobs/${result.operationId}/cancel`, {})));
   modal('Diagram', root);
 }
 function workflow(entry) {
-  const sessionId = selected; const session = current();
-  if (session?.state !== 'ready' || session.operation || session.suspended) { showError('Choose an idle live session first.'); return; }
   const form = el('form', undefined, 'workflow-form');
-  form.append(el('p', entry.inputs.length ? 'Supply the inputs below. This runs the declared workflow directly, without an assistant decision.' : 'This workflow has no inputs. Run it in the current session.', 'muted'));
+  form.append(el('p', entry.inputs.length ? 'Supply the inputs below. This creates a separate workflow execution session, without an assistant decision.' : 'This workflow has no inputs. Run it in its own execution session.', 'muted'));
   const controls = entry.inputs.map(field => fieldControl({ ...field, required: true, widget: field.type === 'string' ? 'textarea' : undefined }));
   for (const control of controls) form.append(control.node);
   const run = el('button', undefined, 'btn primary'); run.append(icon('play'), document.createTextNode('Run workflow')); form.append(run);
   form.onsubmit = event => {
     event.preventDefault(); if (run.disabled) return; run.disabled = true;
     const inputs = Object.fromEntries(entry.inputs.map((field, index) => [field.name, controls[index].value()]));
-    void api(`sessions/${sessionId}/operations`, { kind: 'workflow', name: entry.name, inputs }).then(() => { $('#modal').close(); toggleNav(false); return refresh(); }).catch(showError).finally(() => { run.disabled = false; });
+    void api(`workflows/${encodeURIComponent(entry.name)}/runs`, { inputs }).then(async result => { $('#modal').close(); sessions.push(result.session); await selectSession(result.sessionId); }).catch(showError).finally(() => { run.disabled = false; });
   };
   modal(entry.name, form);
 }
@@ -412,16 +432,29 @@ function requestToken(message) {
     modal('Connect to DeepClause', form); $('#modal-close').hidden = true; input.focus();
   });
 }
-function renderCapabilities() {
+function showInfo() {
+  const root = el('div', undefined, 'harness-info');
+  root.append(el('p', `${spec.harness} · ${spec.provider}/${spec.model}`), el('h3', 'Assistant tools'));
+  const tools = el('div', undefined, 'work-side-list'); tools.id = 'tools';
+  for (const entry of spec.shell.tools) {
+    const row = el('div', undefined, 'entry work-side-row'); const copy = el('div', undefined, 'work-side-item');
+    copy.append(...sidebarItem(entry.name, entry.description || entry.goal, 'tools'));
+    const diagram = button('', () => diagramFor(entry.goal), 'diagram', 'btn ghost icon-only'); diagram.title = `Diagram: ${entry.name}`; diagram.setAttribute('aria-label', diagram.title);
+    row.append(copy, diagram); tools.append(row);
+  }
+  if (!tools.children.length) tools.append(el('p', 'No declared assistant tools', 'muted'));
+  root.append(tools, el('h3', 'Host capabilities'));
+  const capabilities = el('div', undefined, 'work-side-list'); capabilities.id = 'host-tools';
   const names = new Set([...(spec.capabilities.tools || []), ...(spec.shell.hostTools || []).filter(name => name !== 'execute')]);
-  $('#host-tools').replaceChildren(...[...names].map(name => {
+  capabilities.replaceChildren(...[...names].map(name => {
     const available = spec.capabilities.tools.includes(name) || name === 'show_image';
     const node = el('div', undefined, 'host-capability' + (available ? '' : ' unavailable'));
     const copy = el('div'); copy.append(el('strong', name), el('small', !available ? 'Disabled by the host (--no-tools)' : spec.shell.hostTools?.includes(name) ? 'Assistant + DML' : 'Available to DML'));
     node.append(icon('terminal'), copy); return node;
   }));
-  if (!names.size) $('#host-tools').append(el('p', 'Host tools disabled', 'work-side-empty'));
-  $('#boundary').textContent = spec.capabilities.sandbox ? 'Sandboxed host tools' : 'Trusted workspace · not a sandbox';
+  if (!names.size) capabilities.append(el('p', 'Host tools disabled', 'muted'));
+  root.append(capabilities, el('p', spec.capabilities.sandbox ? 'Host commands use the configured sandbox.' : 'Trusted shared workspace — not a security sandbox.', 'muted'));
+  modal('Harness info', root);
 }
 async function boot() {
   let authMessage;
@@ -439,12 +472,8 @@ async function boot() {
   }));
   $('#workflow-count').textContent = spec.shell.workflows.length;
   if (!spec.shell.workflows.length) $('#workflows').append(el('p', 'No declared workflows', 'work-side-empty'));
-  $('#tools').replaceChildren(...spec.shell.tools.map(entry => {
-    const node = el('div', undefined, 'entry work-side-row'); const copy = el('div', undefined, 'work-side-item');
-    copy.title = entry.description || entry.goal; copy.append(...sidebarItem(entry.name, entry.description || entry.goal, 'tools')); node.append(copy, diagramButton(entry)); return node;
-  }));
-  $('#tool-section').hidden = !spec.shell.tools.length;
-  renderCapabilities(); toggleDock(dockOpen);
+  $('#boundary').textContent = spec.capabilities.sandbox ? 'Sandboxed host tools' : 'Trusted workspace · not a sandbox';
+  toggleDock(dockOpen);
   await refresh(); if (selected) await selectSession(selected);
   void feed();
 }
@@ -479,6 +508,8 @@ $('#new-session').onclick = async () => {
   try { const session = await api('sessions', {}); sessions.push(session); await selectSession(session.id); }
   catch (error) { showError(error); } finally { $('#new-session').disabled = false; }
 };
+$('#info').onclick = showInfo;
+$('#new-agent-from-history').onclick = () => $('#new-session').click();
 $('#details').onclick = () => { details = !details; $('#details').replaceChildren(icon('details'), document.createTextNode(details ? 'Hide details' : 'Details')); $('#details').setAttribute('aria-pressed', String(details)); renderTranscript(); renderLogs(); };
 $('#trace').onclick = () => showTrace().catch(showError);
 $('#rename').onclick = () => {
@@ -500,7 +531,7 @@ document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$
 $('#message').oninput = () => { drafts.set(selected, $('#message').value); $('#message').style.height = 'auto'; $('#message').style.height = Math.min($('#message').scrollHeight, 180) + 'px'; };
 $('#message').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('#chat button').disabled && $('#message').value.trim()) $('#chat').requestSubmit(); } };
 $('#chat').onsubmit = async event => {
-  event.preventDefault(); if (sending || current()?.operation || current()?.suspended) return;
+  event.preventDefault(); if (sending || !canMessage(current()) || current()?.operation || current()?.suspended) return;
   const sessionId = selected; const text = $('#message').value; if (!text.trim()) return;
   sending = true; render();
   try {

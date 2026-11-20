@@ -39,6 +39,7 @@ async function start() {
   }]));
   repl = await createHarnessRepl({
     mode: 'work', origin: 'web', harness: init.harness, sessionId: init.sessionId,
+    resume: init.resume, sessionKind: init.sessionKind === 'workflow' ? 'workflow-run' : 'conversation',
     workspacePath: init.workspace, harnessSnapshot: init.snapshot, autoLoadHarness: false,
     model: init.model, provider: init.provider, llmBackend: backend, tools,
     executionBackend: init.executionBackend, gasLimit: init.gasLimit,
@@ -69,6 +70,7 @@ async function start() {
       });
     },
   });
+  if (init.resume) await repl.session.clearSuspension(); // Old live handles/continuations are not checkpointed.
   // Callback and iterator can contain the same form event: the iterator is the
   // single transport source; process forms remain unsupported by the SDK.
   if (init.source !== undefined) {

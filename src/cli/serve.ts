@@ -14,7 +14,7 @@ const positive = (text: string) => {
 export function registerServeCommand(program: Command): void {
   program.command('serve [file]')
     .description('Serve one validated Work harness over HTTP with a bundled web interface')
-    .option('--harness <name>', 'Committed harness in .pi/deepclause/repl')
+    .option('--harness [name]', 'Stored SDK harness (default: main; .deepclause/repl, then .pi/deepclause/repl)')
     .option('--workspace <path>', 'Workspace root', '.')
     .option('--state-dir <path>', 'Workspace-relative private serve state', '.pi/deepclause/serve')
     .option('--host <host>', 'Bind IP or hostname (use 0.0.0.0 for all IPv4 interfaces)', '127.0.0.1')
@@ -33,7 +33,9 @@ export function registerServeCommand(program: Command): void {
     .option('--operation-timeout <ms>', 'Foreground wall-clock limit', positive, 600000)
     .action(async (file: string | undefined, args: Record<string, any>) => {
       try {
-        if (!file && !args.harness) throw new Error('Supply a DML file or --harness.');
+        if (!file && !args.harness) throw new Error('Supply a DML file or --harness [name].');
+        if (file && args.harness) throw new Error('Choose a DML file or --harness [name], not both.');
+        const harness = args.harness === true ? 'main' : args.harness;
         if (!['pi', 'env'].includes(args.backend)) throw new Error('--backend must be pi or env');
         if (args.thinking && !(THINKING_LEVELS as readonly string[]).includes(args.thinking)) throw new Error('Invalid --thinking level');
         const port = Number(args.port); if (!Number.isInteger(port) || port < 0 || port > 65535) throw new Error('Invalid port');
@@ -64,7 +66,7 @@ export function registerServeCommand(program: Command): void {
           backend = createServeEnvBackend(provider, model);
           modelResolver = new EnvModelResolver(provider);
         }
-        const serve = await startServe({ file, harness: args.harness, workspace, stateDir: args.stateDir,
+        const serve = await startServe({ file, harness, workspace, stateDir: args.stateDir,
           host: args.host, port, publicUrl: args.publicUrl, token, backend, model, provider, contextWindow, modelResolver,
           tools, sandbox: args.sandbox, requireSandbox: args.requireSandbox,
           maxSessions: args.maxSessions, operationTimeoutMs: args.operationTimeout, redactions: args.redact,
@@ -72,7 +74,7 @@ export function registerServeCommand(program: Command): void {
           providerConcurrency: policy.providerConcurrency, compaction: policy.compaction,
           onDiagnostic: message => process.stderr.write(`[serve] ${message}\n`),
         });
-        process.stdout.write(`DeepClause Work server: ${serve.url}/#token=${encodeURIComponent(serve.token)}\nListening: ${args.host}:${serve.address.port}\nState: ${serve.stateDir}\nTrusted users only. Work mode is not a sandbox. Host capabilities: ${tools.join(', ') || 'none'}.\n`);
+        process.stdout.write(`DeepClause Work server: ${serve.url}/#token=${encodeURIComponent(serve.token)}\nListening: ${args.host}:${serve.address.port}\nModel: ${provider}/${model}\nState: ${serve.stateDir}\nShell backend: ${serve.capabilities.executionBackend} (${serve.capabilities.sandbox ? 'sandboxed' : 'not sandboxed'})\nTrusted users only. Shell sandboxing is not multi-tenant isolation. Host capabilities: ${tools.join(', ') || 'none'}.\n`);
         let shuttingDown = false;
         const shutdown = () => { if (shuttingDown) return; shuttingDown = true; void serve.close().catch(error => { process.stderr.write(String(error) + '\n'); process.exitCode = 1; }); };
         process.once('SIGINT', shutdown); process.once('SIGTERM', shutdown);
