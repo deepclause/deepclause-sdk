@@ -62,6 +62,30 @@ refs (`make_ref/1`) so replies cannot be confused.
 A simple foreground `input/1` does not consume a worker's message; `next/1`
 dispatches `user(Text)` versus `message(Term)` for custom event-driven conversations.
 
+## Posting results to a turn-based Work agent
+
+An opt-in Work shell can declare `inbox: _{sources:[process]}`. In its owning
+foreground/tool/hook, capture `agent_self(Main)` and pass Main to spawn. The child
+can call `agent_post(Main, message{text:Text, data:result{...}}, MessageId)`.
+text is a string; data is an optional data dict; optional key strings deduplicate
+recent posts from the same sender pid. No executable terms/variables/handles in
+payloads. Posting acknowledges the queue write, not the parent's answer; never
+wait for the parent to answer before letting the child complete.
+
+Unlike send/receive, this schedules an ordinary owner on_message/assistant turn
+when idle. Context.source is the atom process; context.message is Text, with
+message_id/sender/data metadata. User source is the atom user. State/memory hooks
+apply normally; process-only consume records input and updates memory/state
+without an assistant response. An active foreground operation is never interrupted.
+
+The broker stamps provenance. References only address the originating conversation
+and expire with its runtime; children must receive them explicitly. They cannot
+call agent_self to acquire the parent's reference. Inbox-enabled execution needs
+history or a durable host store. Full/rate-limited/invalid/closed posts error.
+Respect bounded queues/autonomous-turn budgets and pause/resume; don't retry in an
+unbounded loop. Serve keeps dispatching with no browser; restarting restores data,
+not processes or interrupted effects. See DML_SHELL.md for the complete contract.
+
 ## Services
 
 `serve(Name, Loop[, Pid])` starts and registers a process.

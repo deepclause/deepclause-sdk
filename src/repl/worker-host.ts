@@ -113,6 +113,7 @@ export class RemoteProcessHost implements ProcessBackend {
       // are dead. Never let a new worker's p1 alias a previous worker's p1.
       sessionId: `${this.session.getSessionId()}__w_${randomUUID().replace(/-/g, '')}`,
       harnessText: snapshot.text,
+      harnessModules:this.session.harnessModuleSources(),
       harnessVersion: snapshot.version,
       model: this.session.modelId(),
       provider: this.session.providerId(),
@@ -152,14 +153,14 @@ export class RemoteProcessHost implements ProcessBackend {
    * worker happened to start with — otherwise a long-lived worker serves every
    * later spawn from a stale snapshot.
    */
-  private snapshotUpdate(): { harnessText?: string; harnessVersion: string } {
+  private snapshotUpdate(): { harnessText?: string; harnessVersion: string;harnessModules?:import('./session.js').HarnessModuleSource[] } {
     const snapshot = this.session.processSnapshotFor();
     this.snapshotTexts.set(snapshot.version, snapshot.text);
     if (snapshot.version === this.lastSnapshotVersion) {
       return { harnessVersion: snapshot.version };
     }
     this.lastSnapshotVersion = snapshot.version;
-    return { harnessText: snapshot.text, harnessVersion: snapshot.version };
+    return { harnessText: snapshot.text, harnessVersion: snapshot.version,harnessModules:this.session.harnessModuleSources() };
   }
 
   // ---- ProcessBackend -----------------------------------------------------
@@ -319,12 +320,17 @@ export class RemoteProcessHost implements ProcessBackend {
 
   private async serviceNeed(
     requestId: number,
-    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel',
+    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel' | 'agentInbox',
     payload: unknown,
   ): Promise<void> {
     const controller = new AbortController();
     this.capabilityRequests.set(requestId, controller);
     try {
+      if (kind === 'agentInbox') {
+        const data = payload as { request: ProcessRequestPayload; sender: import('./agent-inbox.js').AgentMessage['sender'] };
+        const result = await this.session.handleAgentInboxRequest(data.request, data.sender);
+        this.post({ type: 'resolve', requestId, ok: true, result }); return;
+      }
       if (kind === 'resolveModel') {
         const result = await this.session.resolveProcessModel(payload as import('../types.js').ModelSpec);
         this.post({ type: 'resolve', requestId, ok: true, result });

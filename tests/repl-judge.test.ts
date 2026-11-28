@@ -21,7 +21,10 @@ import type {
   LLMBackend,
   LLMBackendRequest,
   LLMBackendResponse,
+  ModelSpec,
+  ResolvedModel,
 } from '../src/types.js';
+import type { ModelResolver } from '../src/repl/model-resolver.js';
 
 /** An LLMBackend that answers every request with a verify JSON payload. */
 class JsonJudgeBackend implements LLMBackend {
@@ -30,6 +33,25 @@ class JsonJudgeBackend implements LLMBackend {
   async complete(_request: LLMBackendRequest): Promise<LLMBackendResponse> {
     this.calls += 1;
     return { text: '{"answers":[{"value":"yes","probability":0.9}]}' };
+  }
+}
+
+/** Records model resolution so a test can prove a fixed-model judge ignored it. */
+class RecordingResolver implements ModelResolver {
+  readonly specs: ModelSpec[] = [];
+
+  async resolve(spec: ModelSpec): Promise<ResolvedModel> {
+    this.specs.push(spec);
+    const id = typeof spec === 'string' ? spec : spec.id;
+    return { provider: 'acme', id, reasoning: false };
+  }
+
+  catalog(): Array<{ model: string; inputCost?: number; outputCost?: number }> {
+    return [{ model: 'acme:mini' }];
+  }
+
+  describe(): string {
+    return 'acme:mini';
   }
 }
 
@@ -126,6 +148,39 @@ describe('repl judgment backends', () => {
 
     const events = await collect(repl.query('verify("state", "Is this urgent?", T), output(T)'));
     expect(outputs(events)).toContain('no');
+  });
+
+  it('does not resolve with_model for a fixed-model judge backend', async () => {
+    const resolver = new RecordingResolver();
+    repl = await createHarnessRepl({
+      workspacePath: workspace,
+      model: 'test-model',
+      provider: 'openai',
+      modelResolver: resolver,
+      judgeSelection: {
+        backends: new Map([
+          [
+            'mock',
+            createMockJudgeBackend({
+              answers: (request) => request.questions.map((question) => ({
+                id: question.id,
+                kind: question.kind,
+                value: 'no',
+                probability: 0.1,
+                basis: 'mock' as const,
+              })),
+            }),
+          ],
+        ]),
+        defaultName: 'mock',
+      },
+    });
+
+    const events = await collect(repl.query(
+      'with_model("acme:mini", verify("state", "Is this urgent?", T)), output(T)',
+    ));
+    expect(outputs(events)).toContain('no');
+    expect(resolver.specs).toEqual([]);
   });
 
   it('gates jev on an API key and fails loudly for an unavailable default', () => {

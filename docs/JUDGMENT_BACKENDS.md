@@ -197,16 +197,23 @@ A state term maps to JSON as:
 ```
 DML: judge(State, Specs)
   -> meta-interpreter split_specs/3 -> normalized questions + output vars
-  -> engine_yield(request_judgment(payload{state, questions, backend, requires}))
+  -> engine_yield(request_judgment(payload{state, questions, backend, requires, modelSpec}))
 Runner:
   -> resolve backend (spec > with_judgment > run override > default)
   -> check required capabilities
-  -> cache lookup keyed by (backend.id, model, state, questions)
-  -> backend.complete({ state, questions, signal, model })
+  -> if backend.supportsModelOverride: resolve with_model/2 target
+  -> cache lookup keyed by (backend.id, scoped model, state, questions)
+  -> backend.complete({ state, questions, signal, model, target })
   -> post_judgment_result(session, success, [Values])
 Meta-interpreter:
   -> bind output vars in order
 ```
+
+`with_model/2` scopes LLM-backed judges (`supportsModelOverride: true`, currently
+the `llm` backend). Fixed-model services (Jev, mock, custom) keep their own model;
+their scope is ignored rather than silently replacing it. If the scoped model
+cannot be resolved or authenticated, the judgment fails like a scoped `task/N`;
+it does not fall back to the session model.
 
 - **Request/response:** `request_judgment/1` on the way out;
   `post_judgment_result/3` and the `judgment_done` signal on the way back.
@@ -263,6 +270,13 @@ Precedence for the backend used by a judgment:
 2. `RunOptions.judgeBackend` for the run;
 3. `CreateOptions.defaultJudge`;
 4. the first registered backend.
+
+Model precedence inside the selected backend:
+
+1. `with_model/2` scope, when the backend supports model overrides (the `llm`
+   backend);
+2. the model configured on that judge backend;
+3. the session model.
 
 Register named backends at construction or later:
 

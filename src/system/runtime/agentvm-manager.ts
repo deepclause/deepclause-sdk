@@ -1,4 +1,5 @@
 import type { AgentVM } from 'deepclause-agentvm';
+import { createServer } from 'node:net';
 import { resolveShellTimeoutMs } from './shell-limits.js';
 
 let AgentVMClass: (new (options?: { network?: boolean; mounts?: Record<string, string> }) => AgentVM) | null = null;
@@ -59,12 +60,52 @@ export class AgentVMManager {
   private stopping: Promise<void> = Promise.resolve();
   private generation = new AbortController();
   readonly kind = 'sandbox' as const;
+  private forwards = new Map<number, number>();
+  private forwarding = new Map<number, Promise<number>>();
 
   constructor(
     private readonly workspacePath: string,
     private readonly network: boolean,
     private readonly defaultTimeoutMs?: number,
+    private readonly onReset?: () => void,
   ) {}
+
+  /** Trusted host only: fixed guest address, ephemeral loopback TCP listeners. */
+  forwardPort(guestPort: number, signal?: AbortSignal): Promise<number> {
+    const existing = this.forwarding.get(guestPort); if (existing) return existing;
+    const job = this.openForward(guestPort, signal); this.forwarding.set(guestPort, job);
+    const clear = () => { if (this.forwarding.get(guestPort) === job) this.forwarding.delete(guestPort); };
+    void job.then(clear, clear); return job;
+  }
+  private async openForward(guestPort: number, signal?: AbortSignal): Promise<number> {
+    if (!this.network) throw new Error('VM networking is disabled; use --allow-network');
+    if (!Number.isSafeInteger(guestPort) || guestPort < 1024 || guestPort > 65535) throw new Error('Invalid guest app port');
+    await this.exec(':', signal, undefined, { timeoutMs: 30000 });
+    const vm = this.vm!;
+    const old = this.forwards.get(guestPort); if (old) return old;
+    for (let attempt = 0; attempt < 5; attempt++) {
+      const reservation = createServer();
+      const hostPort = await new Promise<number>((resolve, reject) => {
+        reservation.once('error', reject);
+        reservation.listen(0, '127.0.0.1', () => {
+          const address = reservation.address();
+          if (!address || typeof address === 'string') { reservation.close(); reject(new Error('No loopback address')); return; }
+          reservation.close(error => error ? reject(error) : resolve(address.port));
+        });
+      });
+      if (this.vm !== vm || signal?.aborted) throw new Error('VM reset or cancelled while opening app port');
+      try {
+        await vm.addPortForward({ hostPort, guestPort, bind: '127.0.0.1' });
+        if (this.vm !== vm || signal?.aborted) { vm.removePortForward(hostPort); throw new Error('VM reset or cancelled while opening app port'); }
+        this.forwards.set(guestPort, hostPort); return hostPort;
+      } catch (error) { if ((error as NodeJS.ErrnoException).code !== 'EADDRINUSE' || attempt === 4) throw error; }
+    }
+    throw new Error('Unable to allocate an app port');
+  }
+  removePortForward(guestPort: number): void {
+    const hostPort = this.forwards.get(guestPort);
+    if (hostPort) { this.vm?.removePortForward(hostPort); this.forwards.delete(guestPort); }
+  }
 
   async exec(
     command: string,
@@ -206,6 +247,8 @@ export class AgentVMManager {
   async dispose(): Promise<void> {
     const vm = this.vm;
     this.vm = null;
+    this.forwards.clear(); this.forwarding.clear();
+    this.onReset?.();
     const previous = this.generation;
     this.generation = new AbortController();
     previous.abort(new Error('Sandbox was reset or disposed; pending commands were cancelled'));
@@ -229,7 +272,11 @@ export class AgentVMManager {
       this.vm = vm;
       await vm.start();
       if (signal.aborted) throw abortError(signal.reason);
-      await vm.exec('cd /workspace');
+      // AgentVM uses an interactive ash console. Clear both prompts before any
+      // caller command: quoted multiline argv otherwise emits PS2 ("> ") into
+      // stdout, corrupting JSON even when the program exits successfully. Do not
+      // strip prompt-looking output after execution; it may be genuine data.
+      await vm.exec("export PS1='' PS2=''; cd /workspace");
     }
     if (signal.aborted) throw abortError(signal.reason);
     return this.vm;

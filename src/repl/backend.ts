@@ -94,6 +94,18 @@ export function resolveThinkingLevel(
   };
 }
 
+/**
+ * Map a task-scoped effort (`with_reasoning/2`, a `#level` model scope) onto a
+ * pi thinking level this model accepts. `none` disables thinking; an unknown or
+ * unsupported level returns undefined so the configured session level applies.
+ */
+export function reasoningLevelFor(model: PiModelLike, requested?: string): ThinkingLevel | undefined {
+  if (!requested) return undefined;
+  const level = requested === 'none' ? 'off' : requested;
+  if (!(THINKING_LEVELS as readonly string[]).includes(level)) return undefined;
+  return supportedThinkingLevels(model).includes(level as ThinkingLevel) ? (level as ThinkingLevel) : undefined;
+}
+
 export interface PiCompletionRequest {
   systemPrompt?: string;
   messages: unknown[];
@@ -345,10 +357,12 @@ export function createPiAdapter(  registry: PiRegistryLike,
       ) {
         options.temperature = scopedTemperature;
       }
-      if (activeModel.reasoning && activeResolved.level && activeResolved.level !== 'off') {
+      // A task-scoped level wins over the session level for this call only.
+      const callLevel = reasoningLevelFor(activeModel, request.reasoning) ?? activeResolved.level;
+      if (activeModel.reasoning && callLevel && callLevel !== 'off') {
         // pi's `SimpleStreamOptions` enables thinking with `reasoning` (a
         // ThinkingLevel), not `thinkingLevel`.
-        options.reasoning = activeResolved.level;
+        options.reasoning = callLevel;
       }
 
       let response: PiCompletionResult;

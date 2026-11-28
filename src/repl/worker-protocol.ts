@@ -17,7 +17,7 @@ import type { ToolPolicy } from '../types.js';
  * silently empty child sessions rather than an error. The handshake in
  * `startProcessWorker` turns that into a clear failure.
  */
-export const WORKER_PROTOCOL_VERSION = 3;
+export const WORKER_PROTOCOL_VERSION = 5;
 
 /** One tool descriptor sent to the worker so it can build a proxy. */
 export interface WorkerToolDescriptor {
@@ -32,6 +32,8 @@ export interface WorkerInitData {
   workspacePath?: string;
   sessionId: string;
   harnessText: string;
+  harnessModules?: import('./session.js').HarnessModuleSource[];
+  workflowOnly?:boolean;
   harnessVersion?: string;
   model: string;
   provider: string;
@@ -47,13 +49,13 @@ export interface WorkerInitData {
 }
 
 export type MainToWorker =
-  | { type: 'spawn'; requestId: number; goal: string; options: SpawnOptions; harnessText?: string; harnessVersion?: string }
+  | { type: 'spawn'; requestId: number; goal: string; options: SpawnOptions; harnessText?: string; harnessVersion?: string; harnessModules?:import('./session.js').HarnessModuleSource[] }
   | { type: 'send'; to: Pid | string; message: unknown }
   | { type: 'stop'; requestId: number; target: Pid | string; reason: unknown }
   | { type: 'register'; name: string; pid: Pid }
   | { type: 'processes'; requestId: number }
   | { type: 'trace'; requestId: number; pid: Pid }
-  | { type: 'foreground'; requestId: number; request: ProcessRequestPayload; harnessText?: string; harnessVersion?: string }
+  | { type: 'foreground'; requestId: number; request: ProcessRequestPayload; harnessText?: string; harnessVersion?: string; harnessModules?:import('./session.js').HarnessModuleSource[] }
   | { type: 'call'; requestId: number; to: Pid | string; message: string; timeoutMs: number }
   | { type: 'resolve'; requestId: number; ok: true; result: unknown }
   | { type: 'resolve'; requestId: number; ok: false; error: string }
@@ -72,5 +74,5 @@ export type WorkerToMain =
   | { type: 'foreground_result'; requestId: number; ok: false; error: string }
   | { type: 'call_result'; requestId: number; value?: string; error?: string }
   | { type: 'cancel_need'; requestId: number }
-  | { type: 'need'; requestId: number; kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel'; payload: unknown }
+  | { type: 'need'; requestId: number; kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel' | 'agentInbox'; payload: unknown }
   | { type: 'disposed'; requestId: number };

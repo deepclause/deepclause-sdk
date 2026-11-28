@@ -1,5 +1,9 @@
 // Geometry reused from deepclause-web/src/components/icons.tsx.
 const paths = {
+  file: ['M14 2H6v20h12V6z','M14 2v5h5M9 12h6M9 16h6'],
+  folder: ['M3 5h7l2 3h9v12H3z'],
+  download: ['M12 3v12m-5-5 5 5 5-5M5 16v5h14v-5'],
+  clock: ['M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20Z','M12 6v6l4 2'],
   send: ['M22 2 11 13', 'M22 2 15 22l-4-9-9-4Z'],
   stop: ['M6 6h12v12H6z'], plus: ['M12 5v14M5 12h14'],
   play: ['M6 4l14 8-14 8z'], close: ['M6 6l12 12M18 6 6 18'],

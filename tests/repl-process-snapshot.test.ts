@@ -101,6 +101,21 @@ describe('process harness snapshots', () => {
     expect(repl!.session.processCode(pid)).toContain('pushed');
   });
 
+  it.each(['inline','worker'] as const)('captures immutable dependency modules for new %s children, including after worker startup',async execution=>{
+    await repl!.dispose();repl=await createHarnessRepl({workspacePath:workspace,model:'test-model',provider:'openai',execution,workflowOnly:true,autoLoadHarness:false});
+    const declaration='workflow(_{name:"Dependency",goal:"run",inputs:[],outputs:[_{name:"Result",type:string}]}).\n';
+    expect((await repl.session.loadCode(declaration+'run("boot").')).error).toBeUndefined();const outputs=collector();
+    const first=await repl.session.spawnProcess('run(R),output(R)');await waitDone(first.id);const initialVersion=repl.session.currentHarnessVersion();
+    await repl.preloadHarnessModules([{id:'shared_v1',name:'shared',version:'v1',source:':- export([suffix/1]). suffix("version one").'}]);
+    expect(repl.session.currentHarnessVersion()).not.toBe(initialVersion);
+    expect((await repl.session.replaceHarness(':- use_harness(shared,version("v1"),[suffix/1]).\n'+declaration+'run(R) :- suffix(R).')).error).toBeUndefined();
+    const second=await repl.session.spawnProcess('run(R),output(R)');await waitDone(second.id);
+    await repl.preloadHarnessModules([{id:'shared_v2',name:'shared',version:'v2',source:':- export([suffix/1]). suffix("version two").'}]);
+    expect((await repl.session.replaceHarness(':- use_harness(shared,version("v2"),[suffix/1]).\n'+declaration+'run(R) :- suffix(R).')).error).toBeUndefined();
+    const third=await repl.session.spawnProcess('run(R),output(R)');await waitDone(third.id);
+    expect(outputs).toEqual(['boot','version one','version two']);expect(repl.session.processInfo(second)?.harnessVersion).not.toBe(repl.session.processInfo(third)?.harnessVersion);
+  },60000);
+
   it('reports the current version through /ps --code with no target', () => {
     expect(repl!.session.currentHarnessVersion()).toMatch(/^[0-9a-f]{12}$/);
   });

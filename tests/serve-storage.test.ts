@@ -26,6 +26,15 @@ describe('serve event journal', () => {
     expect(restored.sequence).toBe(30); expect(restored.recent).toHaveLength(3);
     restored.append({ kind: 'next', payload: {} }); await restored.close();
   });
+  it('physically purges one Agent while preserving concurrent appends, other history and cursor monotonicity',async()=>{
+    const file=path.join(await directory(),'events.jsonl');const journal=new EventJournal(file);await journal.open();
+    for(let i=0;i<20;i++)journal.append({sessionId:i%2 ? 'erase' : 'keep',kind:'runtime',payload:{content:i%2 ? 'PRIVATE_TEXT' : 'kept '+i}});
+    const purge=journal.forgetSession('erase');journal.append({sessionId:'keep',kind:'runtime',payload:{content:'concurrent'}});await Promise.all([purge,journal.flush()]);
+    const cursor=journal.sequence;journal.append({sessionId:'erase',kind:'late-callback',payload:'PRIVATE_TEXT'});
+    expect(journal.sequence).toBe(cursor);expect(await journal.history(0,100,'erase')).toEqual([]);expect(journal.recent.some(record=>record.sessionId==='erase')).toBe(false);
+    expect((await journal.history(0,100,'keep')).at(-1)?.payload).toEqual({content:'concurrent'});expect(await fs.readFile(file,'utf8')).not.toContain('PRIVATE_TEXT');
+    await journal.close();const restored=new EventJournal(file);await restored.open();expect(restored.sequence).toBe(cursor);expect(restored.append({kind:'next',payload:{}}).seq).toBe(cursor+1);await restored.close();
+  });
   it('recovers a partial tail and diagnoses malformed records', async () => {
     const file = path.join(await directory(), 'events.jsonl');
     await fs.writeFile(file, '{"v":1,"seq":1,"time":"now","kind":"ok","payload":{}}\nnot-json\n{"v":');

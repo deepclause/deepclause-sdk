@@ -36,6 +36,8 @@ declare module 'deepclause-agentvm' {
     start(): Promise<void>;
     stop(): Promise<void>;
     exec(command: string): Promise<AgentVMResult>;
+    addPortForward(config: { hostPort: number; guestPort: number; bind: '127.0.0.1' }): Promise<unknown>;
+    removePortForward(hostPort: number): boolean;
   }
 
   /** Copy a raw RGBA frame into a target buffer (framebuffer/console support). */

@@ -6,6 +6,8 @@
  * specializations for an LLM, Jev (TypeSafe System One), and a mock.
  */
 
+import type { ResolvedModel } from '../types.js';
+
 export type JsonValue =
   | string
   | number
@@ -86,7 +88,10 @@ export interface JudgeBackendRequest {
   state: JsonValue;
   questions: JudgeQuestion[];
   signal?: AbortSignal;
+  /** Model id for the judge request (the with_model/2 scope when supported). */
   model?: string;
+  /** Resolved with_model/2 target for LLM-backed judges. */
+  target?: ResolvedModel;
   requiredCapabilities?: Array<keyof JudgeCapabilities>;
 }
 
@@ -99,6 +104,12 @@ export interface JudgeBackendResponse {
 export interface JudgeBackend {
   readonly id: string;
   readonly capabilities: JudgeCapabilities;
+  /**
+   * Whether `with_model/2` may select this backend's model. LLM-backed judges
+   * set this; fixed-model services (Jev, mock, custom) leave it false so the
+   * scope does not replace their model.
+   */
+  readonly supportsModelOverride?: boolean;
   complete(request: JudgeBackendRequest): Promise<JudgeBackendResponse>;
 }
 

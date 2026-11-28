@@ -227,7 +227,7 @@ export interface RunnerOptions {
 }
 
 export interface ProcessRequestPayload {
-  op: 'self' | 'spawn' | 'send' | 'receive' | 'requeue' | 'wait' | 'exit' | 'process_info' | 'register' | 'whereis' | 'sleep';
+  op: 'agent_self' | 'agent_post' | 'self' | 'spawn' | 'send' | 'receive' | 'requeue' | 'wait' | 'exit' | 'process_info' | 'register' | 'whereis' | 'sleep';
   goal?: string;
   options?: string;
   to?: string;
@@ -241,7 +241,7 @@ export interface ProcessRequestPayload {
 
 /** A process primitive's reply: the result slot key and its raw Prolog term. */
 export interface ProcessRequestResult {
-  key: 'self' | 'spawn' | 'send' | 'receive' | 'requeue' | 'wait' | 'exit' | 'process_info' | 'register' | 'whereis' | 'sleep';
+  key: 'agent_self' | 'agent_post' | 'self' | 'spawn' | 'send' | 'receive' | 'requeue' | 'wait' | 'exit' | 'process_info' | 'register' | 'whereis' | 'sleep';
   term: string;
 }
 
@@ -346,6 +346,8 @@ interface ParsedJudgment {
   state: JsonValue;
   requiredCapabilities: string[];
   requestedName: string;
+  /** with_model/2 scope, or undefined/none for the session model. */
+  modelSpec: unknown;
 }
 
 /**
@@ -641,6 +643,12 @@ export class DMLRunner {
               data: resolved?.pngBase64,
             },
           };
+          break;
+        }
+
+        case 'download': {
+          const payload = (step.payload ?? {}) as Record<string, unknown>;
+          yield { type: 'download', download: { path: typeof payload.path === 'string' ? payload.path : '' } };
           break;
         }
 
@@ -1364,6 +1372,7 @@ export class DMLRunner {
         baseUrl: this.options.baseUrl,
         providerOptions: effectiveProviderOptions,
         target: scopedModel,
+        ...(reasoningEffort === 'none' ? {} : { reasoning: reasoningEffort }),
       },
       streaming: this.options.streaming,
       debug: this.options.debug,
@@ -1666,6 +1675,7 @@ export class DMLRunner {
       state: normalizeJudgeState(data.state),
       requiredCapabilities: Array.isArray(data.requires) ? data.requires.map(String) : [],
       requestedName: typeof data.backend === 'string' ? data.backend : 'default',
+      modelSpec: data.modelSpec,
     };
   }
 
@@ -1694,8 +1704,15 @@ export class DMLRunner {
         throw new Error(`Judgment backend '${backendName}' lacks required capabilities: ${missing.join(', ')}`);
       }
 
-      const model = this.options.model;
-      const key = judgeCacheKey(backend.id, model, parsed.state, parsed.questions);
+      // with_model/2 scopes LLM-backed judges. A backend with its own fixed
+      // model (Jev, mock, a custom service) stays authoritative: the scope is
+      // ignored rather than silently replacing its model.
+      const target = backend.supportsModelOverride
+        ? await this.resolveScope(parsed.modelSpec)
+        : undefined;
+      const model = target?.id ?? this.options.model;
+      const cacheModel = target ? `${target.provider}:${target.id}` : model;
+      const key = judgeCacheKey(backend.id, cacheModel, parsed.state, parsed.questions);
       const cached = this.judgeCache.get(key);
       if (cached) {
         return { backendName, ids, values: judgeAnswersToValues(parsed.questions, cached) };
@@ -1706,6 +1723,7 @@ export class DMLRunner {
         questions: parsed.questions,
         signal: context.signal,
         model,
+        target,
         requiredCapabilities: parsed.requiredCapabilities as Array<keyof JudgeCapabilities>,
       });
       const answers = validateJudgeAnswers(parsed.questions, response.answers);
@@ -1715,7 +1733,7 @@ export class DMLRunner {
         ids,
         values: judgeAnswersToValues(parsed.questions, answers),
         usage: response.usage,
-        usageModel: response.model ?? model,
+        usageModel: response.model ?? cacheModel,
       };
     } catch (error) {
       return {
@@ -2547,6 +2565,7 @@ export class DMLRunner {
                   baseUrl: this.options.baseUrl,
                   providerOptions: nestedProviderOptions,
                   target: nestedScopedModel,
+                  ...(nestedReasoningEffort === 'none' ? {} : { reasoning: nestedReasoningEffort }),
                 },
                 streaming: this.options.streaming,
                 debug: this.options.debug,

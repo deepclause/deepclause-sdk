@@ -15,6 +15,7 @@ import {
   type HostShellConfig,
 } from '../system/runtime/shell-manager.js';
 import { createShellToolEventBridge } from '../system/runtime/shell-tool-events.js';
+import { zoneOffsetSeconds } from '../system/timezone.js';
 import type { DMLEvent, ToolDefinition } from '../types.js';
 
 export const DEFAULT_REPL_TOOLS = ['bash'] as const;
@@ -28,6 +29,9 @@ export interface ReplToolsetOptions {
   toolNames?: string[] | null;
   signal?: AbortSignal;
   onEvent?: (event: DMLEvent) => void;
+  onSandboxReset?: () => void;
+  /** Explicit serve-only app publication; never an arbitrary host/URL proxy. */
+  previews?: { open(port: number, signal?: AbortSignal): Promise<unknown>; close(port: number): unknown };
 }
 
 export interface ReplToolset {
@@ -40,6 +44,8 @@ export interface ReplToolset {
    * block and this toolset all agree on one answer.
    */
   environment: ExecutionEnvironment;
+  forwardPort(port: number, signal?: AbortSignal): Promise<number>;
+  removePortForward(port: number): void;
   dispose(): Promise<void>;
 }
 
@@ -69,11 +75,13 @@ export function describeBashTool(environment: ExecutionEnvironment): string {
 
 /** Human-readable catalog of the registered capability tools. */
 export function buildToolCatalog(tools: Map<string, ToolDefinition>): string {
-  if (tools.size === 0) {
-    return 'No capability host tools are registered. Use DML/Prolog, or write a script file and run it with exec(bash(...)).';
+  // Runtime support such as the host clock/zone lookup is never a capability.
+  const visible = [...tools].filter(([, tool]) => !tool.internal);
+  if (visible.length === 0) {
+    return 'No capability host tools are registered. Use DML/Prolog only. Shell, Python and retrieval are unavailable; writing a script does not grant execution.';
   }
   const lines: string[] = [];
-  for (const [name, tool] of tools) {
+  for (const [name, tool] of visible) {
     const properties = tool.parameters?.properties ?? {};
     const params = Object.keys(properties).join(', ') || 'none';
     lines.push(`- ${name}: ${tool.description} (parameters: ${params})`);
@@ -110,13 +118,37 @@ export async function createReplToolset(options: ReplToolsetOptions): Promise<Re
       sandbox: options.sandbox,
       network: options.network,
       hostConfig: options.hostConfig,
+      onSandboxReset: options.onSandboxReset,
     })
     : null;
+
+  // Clock support, not a host capability: the WASM Prolog has no tzdata, so
+  // DML asks the host to resolve an IANA zone to the integer offset its
+  // `stamp_date_time/3` understands. Always registered (even with --no-tools).
+  tools.set('dc_timezone', {
+    description: 'Internal clock support: resolve an IANA time zone to its offset east of UTC (seconds) at one epoch timestamp. No filesystem, network or model access.',
+    parameters: {
+      type: 'object',
+      properties: {
+        zone: { type: 'string', description: 'IANA zone name (Asia/Shanghai, America/New_York) or Local for the host zone.' },
+        stamp: { type: 'number', description: 'Epoch timestamp in seconds (see get_time/1).' },
+      },
+      required: ['zone', 'stamp'],
+      additionalProperties: false,
+    },
+    internal: true,
+    execute: async args => {
+      // Return the failure as data: a thrown tool error becomes a silent
+      // Prolog failure, and a bad zone name must say why it failed.
+      try { return zoneOffsetSeconds(args.zone, args.stamp); }
+      catch (error) { return { zone: String(args.zone ?? ''), error: String((error as Error)?.message ?? error) }; }
+    },
+  });
 
   if (shell) {
     const shellManager = shell;
     tools.set('bash', {
-      description: describeBashTool(environment),
+      description: describeBashTool(environment) + (environment.kind === 'agentvm' ? (options.network ? ' VM outbound TCP/UDP networking is allowed.' : ' VM networking is disabled.') : '') + (options.previews ? ' Publish a running VM HTTP app with previewPort (1024..65535), or close its exposure with closePreviewPort. Use these instead of command/argv. Apps must listen on 0.0.0.0. View in the Work Apps panel.' : ''),
       parameters: {
         type: 'object',
         properties: {
@@ -126,6 +158,10 @@ export async function createReplToolset(options: ReplToolsetOptions): Promise<Re
             description: 'Command and arguments as a list, quoted by the runtime. '
               + 'Prefer this over `command` when any argument is data.',
           },
+          ...(options.previews ? {
+            previewPort: { type: 'integer', description: 'Publish an HTTP app already listening on this VM port (1024..65535).' },
+            closePreviewPort: { type: 'integer', description: 'Close publication of this VM app port; does not stop its guest server.' },
+          } : {}),
           timeoutMs: {
             type: 'integer',
             description: 'Wall-clock timeout in milliseconds (optional; overrides DC_HOST_SHELL_TIMEOUT_MS).',
@@ -133,6 +169,12 @@ export async function createReplToolset(options: ReplToolsetOptions): Promise<Re
         },
       },
       execute: async (args, context) => {
+        if (args.previewPort !== undefined || args.closePreviewPort !== undefined) {
+          if (!options.previews) throw new Error('App previews are disabled; serve requires --allow-previews');
+          if ((args.previewPort !== undefined && args.closePreviewPort !== undefined) || args.command !== undefined || args.argv !== undefined) throw new Error('Choose one app action or a shell command');
+          if (context?.signal?.aborted) throw new Error('Cancelled');
+          return args.previewPort !== undefined ? options.previews.open(args.previewPort as number, context?.signal) : options.previews.close(args.closePreviewPort as number);
+        }
         const argv = Array.isArray(args.argv)
           ? args.argv.map((item) => String(item))
           : undefined;
@@ -162,6 +204,11 @@ export async function createReplToolset(options: ReplToolsetOptions): Promise<Re
     tools,
     catalog: buildToolCatalog(tools),
     environment,
+    forwardPort: async (port, signal) => {
+      if (!shell?.forwardPort) throw new Error('App previews require AgentVM with bash enabled');
+      return shell.forwardPort(port, signal);
+    },
+    removePortForward: port => shell?.removePortForward?.(port),
     dispose: async () => {
       if (shell) {
         await shell.dispose();

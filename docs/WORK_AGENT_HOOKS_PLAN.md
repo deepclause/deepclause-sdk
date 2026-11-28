@@ -1,6 +1,11 @@
 # Work agent DML hooks — implementation plan
 
-Status: **proposed; no hooks are implemented by this document**.
+Status: **phases A/B implemented locally** on `feat/work-agent-hooks`: `on_start`
+and `on_message`, state/lifecycle persistence, and mutable effective DML memory.
+Tool/result/response hooks (phases C/D) remain proposed and are rejected if declared.
+Hooks were introduced in Work contract 2; the current contract is version 3
+(inboxes and process-only consume). See `docs/WORK_MODE.md` and
+`sdk-examples/hooked-agent.dml` for the implemented surface.
 
 Baseline: local `main`, after merge `07005b3` of `feat/serve-work-http`
 (including conversation restoration, separate workflow runs, and AgentVM fixes).
@@ -372,5 +377,40 @@ and passed the full SDK suite: **136 files passed, 2 skipped; 1,166 tests passed
 
 The pre-existing judge/runtime edits were excluded from feature commits and
 restored afterward; their binary Git diff was verified byte-for-byte identical.
-This validates the merged baseline, not the proposed hooks. Implementation and
-its acceptance matrix remain future work. Nothing was pushed or released.
+This validates the merged baseline, not the later hooks implementation. The
+acceptance matrix above remains the phased implementation checklist. Nothing was
+pushed or released.
+
+## 12. Initial implementation notes
+
+- Added explicit shell decoding/validation/rendering for start/message hook names;
+  the SDK coordinator invokes owned foreground frames and commits one solution.
+- DML message projection references preserve whole native provider/tool groups and
+  media; successful message-memory changes affect the outer agent. The host policy
+  stays separate, and temporary hook memory cannot overwrite workflow memory in a
+  saved snapshot, even during teardown.
+- Versioned state/context and initialization markers use temp-and-rename SDK
+  snapshot writes (atomic on native filesystems; the browser OPFS shim currently
+  emulates rename). Metadata marks sessions requiring hook state: a missing or
+  unreadable required snapshot fails closed rather than reinitializing. Required
+  checkpoint failures prevent dispatch; interrupted initialization is not replayed.
+  State is data-only, depth 32 / 64 KiB; context is bounded at 8 MiB.
+- Hook-internal output is technical activity. Direct replies publish once. Hooks
+  share the turn budget, cancel with their owner, and have a 30-second sub-bound.
+- Ordinary assistant workflow tools remain intact. SDK and serve regressions cover
+  actual `run_workflow` invocation, memory-bearing hook tasks, state restoration,
+  and send-to-reopen. The shipped routing example is exercised with a fake model
+  resolver/backend; no provider credentials are needed for the tests.
+- No tool/result/response hook interception or response-stream transformation is
+  advertised in this initial phase. No hooks run for manual workflows, background
+  work, Develop, title generation, or compaction calls.
+
+### Initial phase validation
+
+- SDK build/runtime identity checks passed (Work contract **2**).
+- Full SDK suite: **137 files passed, 2 skipped; 1,189 tests passed,
+  1 expected fail, 26 skipped**. This includes the pre-existing judge changes.
+- Sibling web production build passed; **26 files / 113 tests passed**.
+- Real Chrome serve smoke covers direct hook replies without an outer model call,
+  effective context changes, initialization once, and state retention across a
+  real server restart, alongside the existing workflow/process/security checks.

@@ -24,7 +24,7 @@ import { markdownTheme } from './theme.js';
 import { DmlToolPane } from './tool-pane.js';
 
 /** Events that produce no transcript output of their own. */
-const QUIET_EVENTS = new Set(['model_call', 'finished', 'meta_result', 'usage']);
+const QUIET_EVENTS = new Set(['model_call', 'finished', 'meta_result', 'usage', 'agent_inbox']);
 
 /** A markdown block whose text grows as the model streams. */
 class StreamingBlock implements Component {
@@ -176,6 +176,8 @@ export class TuiRenderer {
           this.document.onChange?.();
         }
         return;
+      case 'agent_message':
+      case 'download':
       case 'answer':
       case 'workflow_result':
       case 'error':

@@ -11,6 +11,7 @@ import type { Command } from 'commander';
 import { readFileSync } from 'fs';
 import { readdir } from 'fs/promises';
 import { parseWorkflowCommand, runDeclaredWorkflow } from './work.js';
+import { CliAgentInbox } from './agent-inbox.js';
 import { resolveWorkbenchPolicy, type SessionPurpose, type WorkSpec } from '../work/index.js';
 import * as path from 'path';
 import * as readline from 'readline';
@@ -112,6 +113,7 @@ export interface ReplCliOptions {
   tools?: string;
   noTools?: boolean;
   sandbox?: boolean;
+  allowNetwork?: boolean;
   /** Refuse to start unless the effective shell backend is a sandbox. */
   requireSandbox?: boolean;
   /** Start with the live harness side view open (experiment; `/harness` toggles). */
@@ -664,6 +666,8 @@ export interface ReplRuntime {
   setOnInput(handler: (prompt: string, choices?: string[]) => Promise<string | undefined>): void;
   /** Set when the env backend has no credentials for the selected provider. */
   missingCredential?: string;
+  /** Host-owned idle delivery; never runs concurrently with the terminal input loop. */
+  agentInbox?: CliAgentInbox;
   /** Image generator for `task(…, media(X))` and `/gen`. */
   imageBackend?: ImageBackend;
 }
@@ -677,6 +681,7 @@ const PROVIDER_ENV_KEYS: Record<string, string> = {
 
 /** Build the harness + renderer from CLI options. */
 export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRuntime> {
+  if (options.allowNetwork !== undefined && !options.sandbox) throw new Error('--allow-network requires --sandbox');
   const workspace = path.resolve(options.workspace ?? './');
   const config = await loadReplConfig(workspace);
   const runtimePolicy = resolveWorkbenchPolicy(config);
@@ -713,7 +718,7 @@ export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRu
   const toolset = await createReplToolset({
     workspacePath: workspace,
     sandbox: options.sandbox,
-    network: config.agentvm?.network ?? false,
+    network: options.allowNetwork ?? config.agentvm?.network ?? false,
     hostConfig: config.shell,
     toolNames,
     // The runner already emits the tool_call start/completion events, so the
@@ -864,6 +869,8 @@ export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRu
   }
 
   let currentInput = buildCliOnInput(options);
+  const agentInbox = new CliAgentInbox();
+  let inboxRenderer = (): ReplEventRenderer => renderer;
   const replOptions: HarnessReplOptions = {
     mode: options.mode ?? (options.workflow ? 'work' : undefined),
     sessionKind: options.workflow ? 'workflow-run' : undefined,
@@ -902,6 +909,13 @@ export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRu
     compaction: runtimePolicy.compaction,
     contextWindow,
     onInput: currentInput,
+    onAgentInboxReady: status => agentInbox.notify(status),
+    onAgentInboxEvent: event => {
+      if (event.agentInbox) agentInbox.status(event.agentInbox);
+      // Status remains structured metadata in JSON mode; turn events are consumed
+      // by the idle loop, through whichever renderer is currently installed.
+      inboxRenderer().render(event);
+    },
   };
   let repl = await createHarnessRepl(replOptions);
   const identity = await repl.sessionInfo();
@@ -956,6 +970,7 @@ export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRu
       if (mode === 'work' && !spec?.shell) { await next.dispose(); throw new Error(spec?.diagnostics.join('\n') || 'No Work shell defined.'); }
       await repl.dispose();
       repl = next;
+      agentInbox.reset();
       runtime.repl = next;
       runtime.mode = mode;
       runtime.harnessName = target;
@@ -998,7 +1013,9 @@ export async function createReplRuntime(options: ReplCliOptions): Promise<ReplRu
     tuiMode: options.tui ?? config.repl.tui ?? 'auto',
     setOnInput: (handler) => { currentInput = handler; repl.setOnInput(handler); },
     missingCredential,
+    agentInbox,
   };
+  inboxRenderer = () => runtime.renderer;
 
   // Session-scoped subagents render their lifecycle and output through the
   // active renderer (the TUI swaps it in after this runtime is built).
@@ -1495,6 +1512,16 @@ async function executeLoad(runtime: ReplRuntime, files: string[]): Promise<numbe
   return 0;
 }
 
+/** Present one serialized SDK delivery, including errors and usage, just like a
+ * foreground turn. The SDK remains the sole owner of history/checkpoints. */
+async function renderAgentInbox(runtime: ReplRuntime, signal?: AbortSignal): Promise<void> {
+  try {
+    await runtime.agentInbox?.drain(runtime.repl, event => runtime.renderer.render(event), signal);
+  } catch (error) {
+    runtime.renderer.render({ type: 'error', content: `Background delivery failed: ${error instanceof Error ? error.message : String(error)}` });
+  } finally { runtime.renderer.endTextBlock?.(); }
+}
+
 /** Non-interactive mode: read classified inputs line by line until EOF. */
 /**
  * Ctrl-C exits, in every mode: this is the plain/readline path, where there is no
@@ -1523,7 +1550,7 @@ function installSigint(
   };
 }
 
-async function runNonInteractive(
+export async function runNonInteractive(
   runtime: ReplRuntime,
   options: ReplCliOptions,
   onExit?: () => Promise<void>,
@@ -1533,7 +1560,22 @@ async function runNonInteractive(
   const holder: { turn: AbortController | null } = { turn: null };
   const removeSigint = installSigint(holder, rl, onExit);
   try {
-    for await (const line of rl) {
+    const lines = rl[Symbol.asyncIterator]();
+    let nextLine = lines.next();
+    while (true) {
+      const next = runtime.agentInbox
+        ? await runtime.agentInbox.waitForInput(nextLine)
+        : { kind: 'input' as const, value: await nextLine };
+      if (next.kind === 'inbox') {
+        const controller = new AbortController();
+        holder.turn = controller;
+        try { await renderAgentInbox(runtime, controller.signal); }
+        finally { holder.turn = null; }
+        continue; // Keep the same pending read: never lose a line during delivery.
+      }
+      if (next.value.done) break;
+      const line = next.value.value;
+      nextLine = lines.next();
       const input = classifyReplInput(line);
       if (input.kind === 'halt') break;
       const controller = new AbortController();
@@ -1557,7 +1599,7 @@ async function runNonInteractive(
 }
 
 /** Interactive mode with the `dml>` prompt and a `;`/`.` pager for goals. */
-async function runInteractive(
+export async function runInteractive(
   runtime: ReplRuntime,
   options: ReplCliOptions,
   onExit?: () => Promise<void>,
@@ -1576,6 +1618,12 @@ async function runInteractive(
   rl.on('close', () => {
     rlClosed = true;
   });
+  let cancelQuestion: (() => void) | undefined;
+  let background = false;
+  const queuedLines: string[] = [];
+  // readline emits 'line' only when no question callback owns the input. Lines
+  // entered during background work wait for the ordinary foreground dispatcher.
+  rl.on('line', line => queuedLines.push(line));
   const ask = (query: string): Promise<string | null> => new Promise((resolve) => {
     // Calling question() on a closed interface throws; treat it as EOF.
     if (rlClosed) {
@@ -1583,23 +1631,32 @@ async function runInteractive(
       return;
     }
     let settled = false;
+    const controller = new AbortController();
     const finish = (value: string | null) => {
       if (settled) return;
       settled = true;
+      cancelQuestion = undefined;
       rl.off('close', onClose);
       resolve(value);
     };
+    cancelQuestion = () => { controller.abort(); finish(null); };
     const onClose = () => finish(null);
     rl.once('close', onClose);
-    rl.question(query, (answer) => finish(answer));
+    rl.question(query, { signal: controller.signal }, (answer) => finish(answer));
   });
 
   runtime.setOnInput(async (prompt, choices) => {
     const options = choices && choices.length > 0 ? ` (${choices.join('/')})` : '';
+    const draft = background ? rl.line : undefined;
+    if (draft !== undefined) rl.write(null, { ctrl: true, name: 'u' });
     runtime.renderer.writeLine('');
     runtime.renderer.writeLine(`? ${prompt}${options}`);
-    const answer = await ask('> ');
-    return answer === null ? undefined : answer;
+    try {
+      const answer = await ask('> ');
+      return answer === null ? undefined : answer;
+    } finally {
+      if (draft !== undefined && !rlClosed) rl.write(draft);
+    }
   });
 
   const holder: { turn: AbortController | null } = { turn: null };
@@ -1607,7 +1664,38 @@ async function runInteractive(
 
   try {
     while (true) {
-      const line = await ask(promptPrefix);
+      let line: string | null;
+      if (queuedLines.length) line = queuedLines.shift()!;
+      else {
+        const next = runtime.agentInbox?.hasReady
+          ? { kind: 'inbox' as const }
+          : runtime.agentInbox
+            ? await runtime.agentInbox.waitForInput(ask(promptPrefix))
+            : { kind: 'input' as const, value: await ask(promptPrefix) };
+        if (next.kind === 'inbox') {
+          const draft = rl.line;
+          cancelQuestion?.();
+          if (!rlClosed) {
+            rl.write(null, { ctrl: true, name: 'u' });
+            process.stdout.write('\n');
+          }
+          background = true;
+          const controller = new AbortController();
+          holder.turn = controller;
+          try {
+            // Keep the draft editable while output arrives; explicit input/2
+            // temporarily borrows it through the handler above.
+            if (!rlClosed) rl.write(draft);
+            await renderAgentInbox(runtime, controller.signal);
+          } finally {
+            cancelQuestion?.();
+            background = false;
+            holder.turn = null;
+          }
+          continue;
+        }
+        line = next.value;
+      }
       if (line === null) break;
       const input = classifyReplInput(line);
       if (input.kind === 'halt') break;
@@ -1735,7 +1823,7 @@ export async function runTui(
     },
   });
   runtime.renderer = renderer;
-  const runState = { running: false, steerable: false, bufferable: false };
+  const runState = { running: false, steerable: false, bufferable: false, background: false, queueable: false };
   /** Slash commands typed during a turn/command, run when it finishes. */
   const pendingCommands: string[] = [];
   /** Lines typed during a goal query, consumed by the solution pager. */
@@ -1844,6 +1932,13 @@ export async function runTui(
           pendingCommands.push(trimmed);
           transcript.append('  (queued — runs when the current turn finishes)');
         }
+      } else if (runState.background || runState.queueable) {
+        // Hook-enabled agents cannot steer. Queue real human input behind their
+        // foreground/background turn, never injecting a process-origin user turn.
+        runtime.renderer.endTextBlock?.();
+        transcript.append(text, 'user');
+        pendingCommands.push(text);
+        transcript.append(`  (queued — runs when the ${runState.background ? 'background' : 'current'} turn finishes)`);
       } else if (runState.steerable) {
         runtime.renderer.endTextBlock?.();
         transcript.append(text, 'steer');
@@ -1910,14 +2005,30 @@ export async function runTui(
   // Route ask_user / input/2 through the editor prompt instead of the transcript.
   runtime.setOnInput(async (prompt, choices) => {
     const suffix = choices && choices.length > 0 ? ` (${choices.join('/')})` : '';
-    const answer = await ask(`${prompt}${suffix}`, true);
-    return answer === null ? undefined : answer;
+    // A background input request borrows the editor, not the user's unsent draft.
+    const draft = runState.background ? editor?.getText() : undefined;
+    if (draft !== undefined) editor?.setText('');
+    try {
+      const answer = await ask(`${prompt}${suffix}`, true);
+      return answer === null ? undefined : answer;
+    } finally {
+      if (draft !== undefined) editor?.setText(draft);
+    }
   });
+
+  const dismissInputPrompt = (): void => {
+    if (!pendingIsInput) return;
+    const resolve = pendingResolve;
+    pendingResolve = null;
+    pendingIsInput = false;
+    resolve?.(null);
+  };
 
   /** Interrupt the running turn, if any. Returns whether there was one. */
   const interruptTurn = (): boolean => {
     if (!holder.turn) return false;
     holder.turn.abort(new Error('cancelled by user'));
+    dismissInputPrompt();
     // Close the streamed block and clear the dock spinner so an interrupted turn
     // leaves no live line behind.
     runtime.renderer.endTextBlock?.();
@@ -2393,7 +2504,37 @@ export async function runTui(
         line = pendingCommands.shift()!;
         tui.requestRender();
       } else {
-        line = await ask(runtime.promptPrefix);
+        // Only the idle main prompt is interruptible by an inbox wakeup. Pickers,
+        // forms, tool approvals and foreground turns retain their normal owner.
+        const next = runtime.agentInbox?.hasReady
+          ? { kind: 'inbox' as const }
+          : runtime.agentInbox
+            ? await runtime.agentInbox.waitForInput(ask(runtime.promptPrefix))
+            : { kind: 'input' as const, value: await ask(runtime.promptPrefix) };
+        if (next.kind === 'inbox') {
+          // Detach the idle ask without submitting/clearing the editor's draft.
+          pendingResolve = null;
+          const controller = new AbortController();
+          holder.turn = controller;
+          runState.running = true;
+          runState.background = true;
+          runState.steerable = false;
+          runState.bufferable = false;
+          tui.requestRender();
+          try { await renderAgentInbox(runtime, controller.signal); }
+          finally {
+            dismissInputPrompt();
+            pendingResolve = null;
+            holder.turn = null;
+            runState.running = false;
+            runState.background = false;
+            editor?.setPrompt(null);
+            working.set(null);
+            tui.requestRender();
+          }
+          continue;
+        }
+        line = next.value;
         if (line === null) break;
       }
       let input = classifyReplInput(line);
@@ -2454,7 +2595,10 @@ export async function runTui(
       const controller = new AbortController();
       holder.turn = controller;
       runState.running = true;
-      runState.steerable = input.kind === 'prompt';
+      // Inbox-only shells also use the protected effective-context bridge.
+      const shell = runtime.mode === 'work' ? runtime.workSpec?.shell : undefined;
+      runState.steerable = input.kind === 'prompt' && !(shell?.hooks || shell?.inbox);
+      runState.queueable = input.kind === 'prompt' && !runState.steerable;
       runState.bufferable = input.kind === 'goal';
       bufferedInput.length = 0;
       tui.requestRender();
@@ -2472,6 +2616,8 @@ export async function runTui(
       } finally {
         holder.turn = null;
         runState.running = false;
+        runState.steerable = false;
+        runState.queueable = false;
         tui.requestRender();
       }
     }
@@ -2663,6 +2809,8 @@ export function registerReplCommand(program: Command): void {
     .option('--tools <list>', 'comma-separated capability host tools (default: bash)')
     .option('--no-tools', 'register no capability host tools')
     .option('--sandbox', 'run shell tools in AgentVM')
+    .option('--allow-network', 'allow AgentVM outbound TCP/UDP networking')
+    .option('--no-allow-network', 'disable AgentVM networking, overriding configuration')
     .option('--require-sandbox', 'refuse to run unless the shell is sandboxed (bwrap/AgentVM/sandbox-exec)')
     .option('--harness-view', 'open the live harness side view (experiment)')
     .option('--execution <mode>', 'process execution mode: worker (L2, default) or inline (L1)', (value: string) => {
@@ -2719,6 +2867,7 @@ export function registerReplCommand(program: Command): void {
         tools: typeof options.tools === 'string' ? options.tools : undefined,
         noTools: options.tools === false,
         sandbox: options.sandbox,
+        allowNetwork: options.allowNetwork,
         requireSandbox: options.requireSandbox,
         harnessView: options.harnessView,
         execution: options.execution,

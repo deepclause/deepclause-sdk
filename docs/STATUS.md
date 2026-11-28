@@ -31,6 +31,16 @@ CLI commands: `init`, `login`, `logout`, `set-backend`, `set-model`, `show-model
 - Both hosts use SDK shell validation, prompt/tool policy, safe argument codecs,
   typed outputs and deterministic manual workflow starts. No shell means no
   automatic predicate export. Complex Work boundary types are rejected explicitly.
+- Agent shells support DML `on_start`/`on_message` hooks with explicit persistent
+  state and editable effective message memory (`system/1`, `user/1`). Direct replies
+  skip the outer assistant; default handling retains declared `run_workflow` tools.
+  Initialization is lazy and never replayed on restore. Work contract is now 3;
+  tool-call/result/response hooks remain planned. See [hooks plan](./WORK_AGENT_HOOKS_PLAN.md).
+- Opt-in Work-agent inboxes let delegated subagents post data and trigger another
+  serialized on_message/assistant turn without a human or live browser. Bounded
+  durable queues, process provenance, consume, pause/resume and non-replaying
+  restoration are in the SDK; serve owns headless dispatch and UI/history events.
+  See [inboxes](./WORK_AGENT_INBOX.md) and sdk-examples/subagent-inbox.dml.
 - Purpose/harness/title/snapshot and workflow results persist in SDK history.
   Running Work keeps its snapshot; browser workflow-only runs are durable sessions.
 - Foreground form/input cancellation cleans up owned resources; browser proxies

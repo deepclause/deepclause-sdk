@@ -7,11 +7,14 @@ export function historyEventFromRecord(record: Record<string, unknown>): DMLEven
   const content = typeof record.content === 'string' ? record.content : undefined;
   const base = { type: type!, frameKind, content };
   switch (type) {
+    case 'agent_message': return { ...base, agentMessage: record.agentMessage as DMLEvent['agentMessage'] };
+    case 'agent_inbox': return { ...base, agentInbox: record.agentInbox as DMLEvent['agentInbox'] };
     case 'stream': return content ? base : undefined;
     case 'output': case 'answer': case 'error': case 'log':
       return { ...base, level: record.level as DMLEvent['level'] };
     case 'workflow_result': return { ...base, workflow: record.workflow as DMLEvent['workflow'] };
     case 'suspend': return { ...base, suspend: record.suspend as DMLEvent['suspend'] };
+    case 'download': return {...base,download:record.download as DMLEvent['download']};
     case 'html': return { ...base, html: record.html as DMLEvent['html'] };
     case 'media': return { ...base, media: record.media as DMLEvent['media'] };
     case 'tool_call': return { ...base,

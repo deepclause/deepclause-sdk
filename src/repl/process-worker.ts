@@ -72,7 +72,7 @@ export async function startProcessWorker(
   }
 
   const rpc = (
-    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel',
+    kind: 'model' | 'tool' | 'input' | 'launch' | 'resolveModel' | 'agentInbox',
     payload: unknown,
     onText?: (chunk: string) => void,
     onReasoning?: (chunk: string) => void,
@@ -124,10 +124,12 @@ export async function startProcessWorker(
   const session = await DMLSession.open({
     sessionId: init.sessionId,
     workspacePath: init.workspacePath,
+    harnessModules:init.harnessModules,workflowOnly:init.workflowOnly,
     execution: 'inline',
     trace: init.trace,
     gasLimit: init.gasLimit,
     maxModelCalls: init.maxModelCalls,
+    agentInboxRequest: (request, sender) => rpc('agentInbox', { request, sender }) as Promise<import('../runner.js').ProcessRequestResult>,
     onProcessLaunch: init.registerLaunches ? async launch => { await rpc('launch', launch); } : undefined,
     runnerOptions: {
       model: init.model,
@@ -162,10 +164,11 @@ export async function startProcessWorker(
  * Without this a long-lived worker would snapshot every later child from the
  * module it started with, so committed edits would never reach new processes.
  */
-function adoptSnapshot(
+async function adoptSnapshot(
   session: DMLSession,
-  message: { harnessText?: string; harnessVersion?: string },
-): void {
+  message: { harnessText?: string; harnessVersion?: string;harnessModules?:import('./session.js').HarnessModuleSource[] },
+): Promise<void> {
+  if(message.harnessModules)await session.preloadHarnessModules(message.harnessModules);
   if (message.harnessText) {
     session.setProcessSnapshot(message.harnessText, message.harnessVersion);
   }
@@ -182,7 +185,7 @@ async function handle(
     case 'spawn':
       try {
         await options.beforeSpawn?.();
-        adoptSnapshot(session, message);
+        await adoptSnapshot(session, message);
         const pid = await session.spawnProcess(message.goal, message.options);
         port.postMessage({ type: 'spawn_result', requestId: message.requestId, pid });
       } catch (error) {
@@ -220,7 +223,7 @@ async function handle(
     case 'foreground':
       try {
         await options.beforeSpawn?.();
-        adoptSnapshot(session, message);
+        await adoptSnapshot(session, message);
         const result = await session.handleForeground(message.request);
         port.postMessage({ type: 'foreground_result', requestId: message.requestId, ok: true, result });
       } catch (error) {

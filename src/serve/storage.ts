@@ -28,6 +28,8 @@ export class EventJournal {
   private patterns: RegExp[];
   private failed = false;
   private closed = false;
+  private suppressed = new Set<string>();
+  suppressSessions(ids:Iterable<string>){for(const id of ids)this.suppressed.add(id);}
   constructor(readonly file: string, private readonly options: {
     capacity?: number; redact?: string[]; onDiagnostic?: (message: string) => void;
   } = {}) { this.patterns = (options.redact ?? []).map(pattern => new RegExp(pattern, 'g')); }
@@ -37,7 +39,7 @@ export class EventJournal {
     await fs.appendFile(this.file, '', { mode: 0o600 });
     for await (const event of this.records()) {
       this.seq = Math.max(this.seq, event.seq);
-      this.retain(event);
+      if(!event.sessionId || !this.suppressed.has(event.sessionId))this.retain(event);
     }
     // Terminate a partial tail, so the next append can always be read separately.
     const handle = await fs.open(this.file, 'r+');
@@ -70,6 +72,7 @@ export class EventJournal {
   }
   append(event: Omit<EventRecord, 'seq' | 'time' | 'v'>): EventRecord {
     if (this.closed) throw new Error('Event journal is closed');
+    if(event.sessionId && this.suppressed.has(event.sessionId))return {...event,payload:null,v:1,seq:this.seq,time:new Date().toISOString()};
     const record = { ...this.sanitize(event) as typeof event, v: 1 as const, seq: ++this.seq, time: new Date().toISOString() };
     const line = JSON.stringify(record);
     this.pending.push(line); this.pendingBytes += Buffer.byteLength(line);
@@ -108,7 +111,7 @@ export class EventJournal {
     await this.flush();
     const result: EventRecord[] = [];
     for await (const event of this.records()) {
-      if (event.seq <= after || (sessionId && event.sessionId !== sessionId) || (processId && event.processId !== processId)) continue;
+      if ((event.sessionId && this.suppressed.has(event.sessionId)) || event.seq <= after || (sessionId && event.sessionId !== sessionId) || (processId && event.processId !== processId)) continue;
       result.push(event);
       if (result.length >= limit) break;
     }
@@ -127,6 +130,22 @@ export class EventJournal {
       }
     });
     await this.writes;
+  }
+  /** Serialize physical erasure with appends; preserve other Agents and SSE sequence IDs. */
+  async forgetSession(id:string):Promise<void>{
+    this.suppressed.add(id);
+    this.append({kind:'session_deleted',payload:{id}});
+    await this.flush();
+    const task=this.writes.then(async()=>{
+      const temporary=`${this.file}.${randomUUID()}.purge`;
+      try{
+        const output=await fs.open(temporary,'wx',0o600);
+        try{for await(const record of this.records())if(record.sessionId!==id)await output.writeFile(JSON.stringify(record)+'\n');await output.sync();}finally{await output.close();}
+        await fs.rename(temporary,this.file);
+        const retained=this.buffer.filter(record=>record.sessionId!==id);this.buffer=[];this.bufferSizes=[];this.bufferBytes=0;for(const record of retained)this.retain(record);
+      }catch(error){this.failed=true;throw error;}finally{await fs.rm(temporary,{force:true});}
+    });
+    this.writes=task.catch(()=>{});await task;
   }
   async close() { this.closed = true; await this.flush(); this.listeners.clear(); }
 }

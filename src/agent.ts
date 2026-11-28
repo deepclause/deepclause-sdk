@@ -107,6 +107,8 @@ export interface AgentLoopOptions {
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     providerOptions?: Record<string, Record<string, any>>;
     target?: ResolvedModel;
+    /** Task-scoped reasoning effort (`with_reasoning/2`), passed per call. */
+    reasoning?: string;
   };
   onOutput: (text: string) => void;
   onStream?: (chunk: string, done: boolean) => void;
@@ -862,6 +864,7 @@ async function runInjectedAgentLoop(
         temperature: options.modelOptions.temperature,
         maxTokens: options.modelOptions.maxOutputTokens,
         target: options.modelOptions.target,
+        reasoning: options.modelOptions.reasoning,
         signal: options.signal,
         onText: options.streaming && options.onStream
           ? (chunk) => {
@@ -1934,6 +1937,8 @@ async function buildSystemPrompt(options: {
         workspacePath: options.workspacePath,
         environment: options.environment,
         capabilityTool: options.capabilityTool,
+        capabilityTools: [...options.tools.keys()],
+        capabilityLabel: 'task capability tools (not additional DML host grants)',
       }) + describeCurrentTime());
   }
 
@@ -1947,5 +1952,7 @@ async function buildSystemPrompt(options: {
       workspacePath: options.workspacePath,
       environment: options.environment,
       capabilityTool: options.capabilityTool,
+      capabilityTools: [...options.tools.keys()],
+      capabilityLabel: 'task capability tools (not additional DML host grants)',
     }) + describeCurrentTime());
 }

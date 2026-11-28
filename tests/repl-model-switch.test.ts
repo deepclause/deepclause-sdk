@@ -17,7 +17,13 @@ class RecordingBackend implements LLMBackend {
   async complete(request: LLMBackendRequest): Promise<{ text: string; finishReason?: 'stop' }> {
     this.targets.push(request.target);
     this.models.push(request.target?.id);
-    return { text: 'ok', finishReason: 'stop' };
+    const isJudge = request.messages.some(
+      (message) => message.role === 'system' && message.content.includes('precise judge'),
+    );
+    return {
+      text: isJudge ? '{"answers":[{"value":"bug"}]}' : 'ok',
+      finishReason: 'stop',
+    };
   }
 }
 
@@ -135,6 +141,15 @@ describe('with_model/2', () => {
     expect(backend.targets).toHaveLength(2);
     expect(backend.targets[0]).toMatchObject({ provider: 'acme' });
     expect(backend.targets[1]).toBeUndefined();
+  });
+
+  it('scopes LLM-backed judgments', async () => {
+    const events = await collect(repl.query(
+      'with_model("acme:mini", choose("request", "Classify this request.", [bug, feature, question, maintenance], C)), output(C)',
+    ));
+    expect(resolver.specs).toEqual([{ provider: 'acme', id: 'mini' }]);
+    expect(backend.targets.at(-1)).toMatchObject({ provider: 'acme', id: 'mini' });
+    expect(events.some((event) => event.type === 'output' && event.content.includes('bug'))).toBe(true);
   });
 
   it('scopes task/N (agentic) calls too', async () => {

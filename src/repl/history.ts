@@ -13,8 +13,8 @@
  *   sessions/<id>/turns.jsonl         one summary per turn
  *   sessions/<id>/events.jsonl        runtime event trace
  *
- * The recorder is best-effort: callers swallow its errors so a turn never fails
- * because history could not be written.
+ * Recording is normally best-effort. Work hook lifecycle checkpoints are an
+ * exception: their caller treats persistence failures as fatal before dispatch.
  */
 
 import { createHash } from 'crypto';
@@ -63,6 +63,8 @@ export interface HistoryTurnRecord {
   turn: number;
   mode: 'goal' | 'prompt';
   request: string;
+  source?: 'user' | 'process' | 'workflow' | 'agent';
+  messageId?: string;
   outcome: 'committed' | 'answered' | 'failed' | 'aborted' | 'query' | 'running' | 'suspended';
   commitVersion?: number;
   durationMs: number;
@@ -110,6 +112,8 @@ export interface HistoryScriptRef {
 export interface SessionHarnessSnapshot {
   /** Fixed model-facing Work contract, separate from mutable private DML state. */
   workIdentity?: { hash: string; source?: string; scripts: HistoryScriptRef[]; shell: import('../types.js').ShellSpec };
+  /** Versioned effective context + lifecycle/application state for Work hooks. */
+  workHooks?: import('./work-hooks.js').WorkHookSnapshot;
   baseSourceHash?: string;
   sessionId: string;
   /** Last recorded harness version for the session (0 = none). */
@@ -138,6 +142,9 @@ export interface SessionMetadata {
   mode?: 'develop' | 'work';
   kind?: 'conversation' | 'workflow-run';
   shellKind?: 'agent' | 'workflow';
+  /** Fail closed if a hook-bearing session loses its required snapshot. */
+  workHooksVersion?: number;
+  agentInboxVersion?: number;
   harnessVersion?: number;
   harnessHash?: string;
   sessionStateHash?: string;
@@ -157,6 +164,7 @@ export interface SessionSummary extends SessionMetadata {
   lastTurn?: number;
 }
 
+let snapshotWriteSequence = 0;
 const DEFAULT_DIR = '.deepclause/repl';
 
 /** Stable hash of a harness module plus its linked scripts. */
@@ -789,7 +797,7 @@ export class HistoryStore {
   async updateSessionMetadata(patch: SessionMetadata): Promise<void> {
     const operation = this.metadataChain.then(async () => {
       const previous = await this.readSessionMetadata() ?? {};
-      await this.writeJson(path.join(this.sessionDirAbs, 'session.json'), { ...previous, ...patch, schemaVersion: 2 });
+      await this.writeAtomicJson(path.join(this.sessionDirAbs, 'session.json'), { ...previous, ...patch, schemaVersion: 2 });
     });
     this.metadataChain = operation.catch(() => undefined);
     return operation;
@@ -848,12 +856,37 @@ export class HistoryStore {
     return limit >= records.length ? records : records.slice(records.length - limit);
   }
 
-  /** Persist the durable harness snapshot beside a session (best effort). */
+  /** Temp-and-rename snapshot commit. Atomicity depends on the host filesystem. */
   async writeSessionHarness(
     snapshot: SessionHarnessSnapshot,
     sessionId: string = this.sessionId,
   ): Promise<void> {
-    await this.writeJson(this.sessionHarnessFile(sessionId), snapshot);
+    const file = this.sessionHarnessFile(sessionId);
+    const temporary = `${file}.tmp-${Date.now()}-${++snapshotWriteSequence}`;
+    await fs.mkdir(path.dirname(file), { recursive: true });
+    try {
+      await fs.writeFile(temporary, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
+      await fs.rename(temporary, file);
+    } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
+  }
+
+  /** The inbox has an independent serialized writer; corrupt data must fail closed. */
+  async readAgentInbox(): Promise<unknown> {
+    let text: string;
+    try { text = await fs.readFile(path.join(this.sessionDirAbs, 'agent-inbox.json'), 'utf8'); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null; throw error; }
+    if (text.length > 4 * 1024 * 1024) throw new Error('Agent inbox snapshot too large');
+    return JSON.parse(text);
+  }
+
+  async writeAgentInbox(snapshot: import('./agent-inbox.js').AgentInboxSnapshot): Promise<void> {
+    const file = path.join(this.sessionDirAbs, 'agent-inbox.json');
+    const temporary = `${file}.tmp-${Date.now()}-${++snapshotWriteSequence}`;
+    await fs.mkdir(this.sessionDirAbs, { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(temporary, JSON.stringify(snapshot) + '\n', { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(temporary, file);
+    } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
   }
 
   /** Read a session's durable harness snapshot, or null when absent. */
@@ -921,8 +954,11 @@ export class HistoryStore {
       if (value !== undefined && value !== null) base[key] = this.scrub(value);
     };
     switch (event.type) {
+      case 'agent_message': put('agentMessage', event.agentMessage); break;
+      case 'agent_inbox': put('agentInbox', event.agentInbox); break;
       case 'workflow_result': put('workflow', event.workflow); put('content', event.content); break;
       case 'suspend': put('suspend', event.suspend); put('content', event.content); break;
+      case 'download': put('download',event.download); break;
       case 'html': put('html', event.html); break;
       case 'media': {
         const media = event.media as { path?: string; mimeType?: string } | undefined;
@@ -1040,6 +1076,15 @@ export class HistoryStore {
   private async appendRaw(file: string, text: string): Promise<void> {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.appendFile(file, text, 'utf8');
+  }
+
+  private async writeAtomicJson(file: string, value: unknown): Promise<void> {
+    const temporary = `${file}.tmp-${Date.now()}-${++snapshotWriteSequence}`;
+    await fs.mkdir(path.dirname(file), { recursive: true, mode: 0o700 });
+    try {
+      await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, { encoding: 'utf8', mode: 0o600 });
+      await fs.rename(temporary, file);
+    } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
   }
 
   private async writeJson(file: string, value: unknown): Promise<void> {

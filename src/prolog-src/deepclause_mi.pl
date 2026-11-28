@@ -2383,6 +2383,10 @@ repl_shell_spec(SessionId, Spec) :-
     ->  shell_from_one(One, Spec)
     ;   clause(SessionId:shell(Agent, Workflows, Welcome), true)
     ->  shell_from_parts(Agent, Workflows, Welcome, Spec)
+    ;   current_predicate(SessionId:workflow/1),
+        findall(Entry, clause(SessionId:workflow(Entry),true), [Declared]),
+        repl_workflow_literal(Declared),workflow_from(Declared,Workflow),
+        Spec=shell_spec{kind:workflow,system:"Execute the declared workflow.",hostTools:[],tools:[],workflows:[Workflow],welcome:""}
     ).
 
 shell_from_one(workflow(Items), Spec) :-
@@ -2422,7 +2426,16 @@ shell_from_dict(Dict, Spec) :-
     (   get_dict(tools, Dict, ToolsList0) -> tools_term(ToolsList0, ToolSpecs) ; ToolSpecs = [] ),
     (   get_dict(workflows, Dict, Wfs0) -> workflows_term(Wfs0, Workflows) ; Workflows = [] ),
     (   get_dict(welcome, Dict, Welcome0) -> text_value(Welcome0, Welcome) ; Welcome = "" ),
-    Spec = shell_spec{kind: Kind, system: System, hostTools: Tools, tools: ToolSpecs, workflows: Workflows, welcome: Welcome}.
+    Base = shell_spec{kind: Kind, system: System, hostTools: Tools, tools: ToolSpecs, workflows: Workflows, welcome: Welcome},
+    (   get_dict(hooks, Dict, Hooks0)
+    ->  is_dict(Hooks0), dict_pairs(Hooks0, _, Pairs),
+        maplist(shell_hook_pair, Pairs, HookPairs),
+        dict_pairs(Hooks, hooks, HookPairs), put_dict(hooks, Base, Hooks, WithHooks)
+    ;   WithHooks = Base
+    ),
+    ( get_dict(inbox, Dict, Inbox) -> put_dict(inbox, WithHooks, Inbox, Spec) ; Spec = WithHooks ).
+
+shell_hook_pair(Key-Value, Key-Text) :- text_value(Value, Text).
 
 shell_infer_kind(Dict, Kind) :-
     (   get_dict(system, Dict, _)
@@ -2483,7 +2496,8 @@ workflow_from(Dict, Workflow) :-
     is_dict(Dict),
     !,
     workflow_dict_parts(Dict, Name, Goal, Inputs, Outputs),
-    Workflow = shell_workflow{name: Name, goal: Goal, inputs: Inputs, outputs: Outputs}.
+    Base = shell_workflow{name: Name, goal: Goal, inputs: Inputs, outputs: Outputs},
+    (get_dict(description,Dict,Desc0) -> text_value(Desc0,Description),put_dict(description,Base,Description,Workflow) ; Workflow=Base).
 
 workflow_dict_parts(Dict, Name, Goal, Inputs, Outputs) :-
     ( get_dict(name, Dict, Name0) -> text_value(Name0, Name) ; Name = "" ),
@@ -2529,11 +2543,12 @@ workflow_arg(Type:Label, shell_arg{name: Name, type: TypeText}) :-
     !,
     text_value(Label, Name),
     text_value(Type, TypeText).
-workflow_arg(Dict, shell_arg{name: Name, type: TypeText}) :-
+workflow_arg(Dict, Arg) :-
     is_dict(Dict),
     !,
     ( get_dict(name, Dict, N0) -> text_value(N0, Name) ; Name = "" ),
-    ( get_dict(type, Dict, T0) -> text_value(T0, TypeText) ; TypeText = "string" ).
+    ( get_dict(type, Dict, T0) -> text_value(T0, TypeText) ; TypeText = "string" ),
+    workflow_arg_metadata([description,required,default], Dict, shell_arg{name:Name,type:TypeText}, Arg).
 workflow_arg(arg(Name0, Type0), shell_arg{name: Name, type: TypeText}) :-
     !,
     text_value(Name0, Name),
@@ -2541,6 +2556,11 @@ workflow_arg(arg(Name0, Type0), shell_arg{name: Name, type: TypeText}) :-
 workflow_arg(Value, shell_arg{name: Value, type: "string"}) :- atom(Value), !.
 workflow_arg(Value, shell_arg{name: Value, type: "string"}) :- string(Value), !.
 workflow_arg(_, shell_arg{name: "", type: "string"}).
+
+workflow_arg_metadata([], _, Arg, Arg).
+workflow_arg_metadata([Key|Keys], Dict, In, Out) :-
+    ( get_dict(Key, Dict, Value) -> Next=In.put(Key,Value) ; Next=In ),
+    workflow_arg_metadata(Keys, Dict, Next, Out).
 
 text_value(Value, Text) :-
     (   string(Value) -> Text = Value
@@ -2562,10 +2582,12 @@ repl_display_output(SessionId) :-
     export_tools(SessionId),
     repl_display_clauses(SessionId).
 
-repl_display_clauses(SessionId) :-
+repl_display_clauses(SessionId) :- repl_display_clauses(SessionId, []).
+repl_display_clauses(SessionId, Excluded) :-
     findall(Name/Arity,
         (   current_predicate(SessionId:Name/Arity),
-            export_user_predicate(SessionId, Name, Arity)
+            export_user_predicate(SessionId, Name, Arity),
+            \+ memberchk(Name/Arity, Excluded)
         ),
         Preds0),
     sort(Preds0, Preds),
@@ -2878,6 +2900,44 @@ repl_set_prolog_snippets(SessionId, Text) :-
     retractall(session_prolog_snippets(SessionId, _)),
     assertz(session_prolog_snippets(SessionId, Text)).
 
+%% Host-scoped workflow authoring: inspect before any edit/load. Only trusted
+%% standard-library operator imports run during parsing; never arbitrary directives.
+%% Partial blocks are allowed for define; complete files require one literal interface.
+repl_validate_workflow_source(SessionId, Code, Complete, Result) :-
+    catch((setup_call_cleanup(open_string(Code,Stream),repl_workflow_read_terms(Stream,SessionId,Terms),close(Stream)),
+        forall(member(Term,Terms),repl_workflow_owned_term(SessionId,Term)),
+        ( Complete==true -> findall(Entry,member(workflow(Entry),Terms),[Entry]),repl_workflow_literal(Entry),is_dict(Entry),
+            dict_pairs(Entry,_,Pairs),forall(member(Key-_,Pairs),memberchk(Key,[name,goal,inputs,outputs,description])) ; true ),
+        Result=ok),Error,format(atom(Result),'error(~w)',[Error])).
+
+repl_workflow_read_terms(Stream,SessionId,Terms) :-
+    read_term(Stream,Term,[module(SessionId)]),
+    ( Term==end_of_file -> Terms=[]
+    ; (nonvar(Term) -> true ; throw(error(instantiation_error,workflow))),
+      ( Term=(:- use_module(library(Library))),ground(Library),memberchk(Library,[clpfd,clpq,clpr,lists,apply,dcg/basics]) -> catch(SessionId:use_module(library(Library)),_,true) ; true ),
+      Terms=[Term|Rest],repl_workflow_read_terms(Stream,SessionId,Rest) ).
+
+repl_workflow_literal(Value) :-
+    nonvar(Value),
+    ( is_dict(Value) -> dict_pairs(Value,_,Pairs),forall(member(_-Item,Pairs),repl_workflow_literal(Item))
+    ; is_list(Value) -> maplist(repl_workflow_literal,Value)
+    ; atomic(Value) ).
+
+repl_workflow_owned_term(SessionId, (:- Directive)) :- !,
+    ( ground(Directive),Directive=use_module(library(Library)),memberchk(Library,[clpfd,clpq,clpr,lists,apply,dcg/basics]) -> true
+    ; ground(Directive),Directive=use_harness(Name,Imports),session_harness_module(SessionId,Name,_,_,_),is_list(Imports) -> true
+    ; ground(Directive),Directive=use_harness(Name,version(Version),Imports),normalize_harness_version(Version,V),session_harness_module(SessionId,Name,V,_,_),is_list(Imports) -> true
+    ; throw(error(permission_error(modify,workflow_dependency,Directive),workflow)) ).
+repl_workflow_owned_term(SessionId, (Head --> Body)) :- !,repl_workflow_owned_term(SessionId,(Head :- Body)).
+repl_workflow_owned_term(SessionId, '$dc_tool'(Term,_)) :- !,repl_workflow_owned_term(SessionId,Term).
+repl_workflow_owned_term(SessionId, (tool(Head,_) :- Body)) :- !,repl_workflow_owned_term(SessionId,(Head :- Body)).
+repl_workflow_owned_term(SessionId, (tool(Head,_,_) :- Body)) :- !,repl_workflow_owned_term(SessionId,(Head :- Body)).
+repl_workflow_owned_term(SessionId, Term) :-
+    repl_head_of(Term,Head),
+    ( Head=workflow(Entry) -> (Term=workflow(Entry),repl_workflow_literal(Entry),is_dict(Entry) -> true ; throw(error(domain_error(workflow_interface,Term),workflow)))
+    ; callable(Head),Head\=(_: _),functor(Head,Name,_),Name\==shell,Name\==agent_main,Name\==term_expansion,Name\==goal_expansion,\+sub_atom(Name,0,3,_,bp_),\+sub_atom(Name,0,3,_,dc_),repl_require_committable(SessionId,Term) -> true
+    ; throw(error(permission_error(modify,workflow_owned_source,Head),workflow)) ).
+
 %% repl_parse_clauses(+SessionId, +ClausesText, -Terms)
 %% Parse and preprocess a block of DML clauses without asserting them.
 repl_parse_clauses(SessionId, ClausesText, Terms) :-
@@ -2933,21 +2993,24 @@ repl_store_source_views(SessionId, Views, Mode) :-
 
 repl_store_view_groups(_, [], _).
 repl_store_view_groups(SessionId, [Indicator-Source|Rest], Mode) :-
-    repl_same_indicator(Indicator, Rest, [Source], Sources, Remaining),
-    atomic_list_concat(Sources, '', NewText),
+    % keysort/2 is stable: retain that order within each predicate. These
+    % views are reloaded as executable snapshots, so rotating even one clause
+    % changes cuts, fallback handlers, and coordinator lookup-before-spawn.
+    repl_same_indicator(Indicator, Rest, Sources, Remaining),
+    atomic_list_concat([Source|Sources], '', NewText),
     (   Mode == append,
         session_source_view(SessionId, Indicator, Existing)
     ->  atomic_list_concat([Existing, NewText], '', Text)
-    ;   retractall(session_source_view(SessionId, Indicator, _)),
-        Text = NewText
+    ;   Text = NewText
     ),
+    retractall(session_source_view(SessionId, Indicator, _)),
     assertz(session_source_view(SessionId, Indicator, Text)),
     repl_store_view_groups(SessionId, Remaining, Mode).
 
-repl_same_indicator(Indicator, [Indicator-Source|Rest], Acc, [Source|Same], Remaining) :-
+repl_same_indicator(Indicator, [Indicator-Source|Rest], [Source|Same], Remaining) :-
     !,
-    repl_same_indicator(Indicator, Rest, Acc, Same, Remaining).
-repl_same_indicator(_, Rest, Acc, Acc, Rest).
+    repl_same_indicator(Indicator, Rest, Same, Remaining).
+repl_same_indicator(_, Rest, [], Rest).
 
 %% repl_drop_source_view(+SessionId, +Indicator)
 repl_drop_source_view(SessionId, Indicator) :-
@@ -3836,47 +3899,80 @@ repl_predicate_arities(SessionId, Name, Arities) :-
 %% After a commit, the host may probe each changed pure predicate: if calling it
 %% with fresh variables yields more than a threshold of solutions, the predicate
 %% is probably missing a commit (`once/1` / `!`) and would flood an `execute`.
-%% Side-effecting predicates are never run (see repl_impure_name/1), fact tables
-%% are skipped, and the search is bounded by an inference limit.
+%% Only a conservative subset of pure logic is eligible. Unknown/native host
+%% capabilities and exception handlers are skipped, not assumed pure. A catch/3
+%% retry loop can swallow inference-limit exceptions, hanging this synchronous
+%% advisory and the entire Node event loop. JavaScript timers cannot preempt it.
 %% ============================================================
 
-%% Functors with side effects: model calls, host tools, file IO, DB mutation.
-repl_impure_name(task). repl_impure_name(prompt). repl_impure_name(exec).
-repl_impure_name(system). repl_impure_name(user). repl_impure_name(answer).
-repl_impure_name(input). repl_impure_name(output). repl_impure_name(read_media).
-repl_impure_name(attach_media). repl_impure_name(save_image). repl_impure_name(gen_image).
-repl_impure_name(judge). repl_impure_name(choose). repl_impure_name(rate).
-repl_impure_name(verify). repl_impure_name(probability).
-repl_impure_name(write_file). repl_impure_name(append_file). repl_impure_name(delete_file).
-repl_impure_name(make_directory_path). repl_impure_name(open). repl_impure_name(close).
-repl_impure_name(assert). repl_impure_name(assertz). repl_impure_name(asserta).
-repl_impure_name(retract). repl_impure_name(retractall).
-repl_impure_name(consult). repl_impure_name(use_module). repl_impure_name(load_files).
-
-%% repl_body_impure(+Goal) — true when the goal tree calls a side-effecting name.
-repl_body_impure(Goal) :-
-    callable(Goal),
-    functor(Goal, Name, _),
-    repl_impure_name(Name),
-    !.
-repl_body_impure((A, _)) :- repl_body_impure(A).
-repl_body_impure((_, B)) :- repl_body_impure(B).
-repl_body_impure((A ; B)) :- ( repl_body_impure(A) ; repl_body_impure(B) ).
-repl_body_impure((A -> B)) :- ( repl_body_impure(A) ; repl_body_impure(B) ).
-repl_body_impure(\+ Goal) :- repl_body_impure(Goal).
-repl_body_impure(once(Goal)) :- repl_body_impure(Goal).
-repl_body_impure(ignore(Goal)) :- repl_body_impure(Goal).
-repl_body_impure(forall(Gen, Action)) :- ( repl_body_impure(Gen) ; repl_body_impure(Action) ).
-repl_body_impure(catch(Goal, _, Recovery)) :- ( repl_body_impure(Goal) ; repl_body_impure(Recovery) ).
-repl_body_impure(findall(_, Goal, _)) :- repl_body_impure(Goal).
-repl_body_impure(findall(_, Goal, _, _)) :- repl_body_impure(Goal).
-repl_body_impure(call_with_inference_limit(Goal, _, _)) :- repl_body_impure(Goal).
-repl_body_impure(with_output_to(_, Goal)) :- repl_body_impure(Goal).
-repl_body_impure(_:Goal) :- repl_body_impure(Goal).
-
 repl_predicate_pure(SessionId, Name, Arity) :-
-    functor(Head, Name, Arity),
-    \+ ( clause(SessionId:Head, Body), repl_body_impure(Body) ).
+    % Bound the static call-graph walk too (shared branches can grow exponentially).
+    catch(call_with_inference_limit(
+        once(repl_probe_safe_predicate(SessionId, Name, Arity, [])), 10000, Status),
+        _, fail),
+    memberchk(Status, [true, !]).
+
+repl_probe_safe_predicate(SessionId, Name, Arity, Seen) :-
+    (   memberchk(Name/Arity, Seen)
+    ->  true
+    ;   repl_user_predicate(SessionId, Name, Arity),
+        functor(Head, Name, Arity),
+        forall(clause(SessionId:Head, Body),
+            repl_probe_safe_goal(SessionId, Body, [Name/Arity|Seen]))
+    ).
+
+%% Inspect data, never execute the inspected body. Recurse through *all* local
+%% delegates, so wrapping receive/2 or assertz/1 in a helper does not evade this.
+%% catch/3, call/N, budget overrides, module qualification and opaque libraries
+%% deliberately have no safe case. Skipping a warning is better than running a
+%% service, changing the DB, doing IO, or losing the probe's own stopping rule.
+repl_probe_safe_goal(_, Goal, _) :- var(Goal), !, fail.
+repl_probe_safe_goal(S, (A, B), Seen) :- !,
+    repl_probe_safe_goal(S, A, Seen), repl_probe_safe_goal(S, B, Seen).
+repl_probe_safe_goal(S, (A ; B), Seen) :- !,
+    repl_probe_safe_goal(S, A, Seen), repl_probe_safe_goal(S, B, Seen).
+repl_probe_safe_goal(S, (A -> B), Seen) :- !,
+    repl_probe_safe_goal(S, A, Seen), repl_probe_safe_goal(S, B, Seen).
+repl_probe_safe_goal(S, \+ A, Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, once(A), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, ignore(A), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, forall(A, B), Seen) :- !,
+    repl_probe_safe_goal(S, A, Seen), repl_probe_safe_goal(S, B, Seen).
+repl_probe_safe_goal(S, findall(_, A, _), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, findall(_, A, _, _), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, bagof(_, A, _), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, setof(_, A, _), Seen) :- !, repl_probe_safe_goal(S, A, Seen).
+repl_probe_safe_goal(S, Goal, Seen) :-
+    callable(Goal), functor(Goal, Name, Arity),
+    (   repl_user_predicate(S, Name, Arity)
+    ->  repl_probe_safe_predicate(S, Name, Arity, Seen)
+    ;   repl_probe_safe_builtin(Name/Arity),
+        (   predicate_property(S:Goal, built_in)
+        ;   predicate_property(S:Goal, imported_from(Module)),
+            memberchk(Module, [system, lists])
+        )
+    ).
+
+%% Closed, non-meta leaves only. In particular, do not allow arbitrary built_in
+%% predicates: sleep/1, halt/0, assertz/1, IO and flag mutation are built-ins too.
+repl_probe_safe_builtin(Indicator) :-
+    memberchk(Indicator, [
+        true/0, fail/0, false/0, (!)/0,
+        (=)/2, (\=)/2, (==)/2, (\==)/2, (=@=)/2, (\=@=)/2,
+        is/2, (=:=)/2, (=\=)/2, (<)/2, (>)/2, (=<)/2, (>=)/2,
+        var/1, nonvar/1, atom/1, string/1, integer/1, float/1, number/1,
+        atomic/1, compound/1, callable/1, ground/1, is_list/1, acyclic_term/1,
+        between/3, succ/2, plus/3, compare/3,
+        functor/3, arg/3, (=..)/2, compound_name_arity/3, compound_name_arguments/3,
+        term_variables/2, copy_term/2, sort/2, msort/2, keysort/2,
+        member/2, memberchk/2, append/3, length/2, reverse/2, last/2,
+        nth0/3, nth1/3, select/3, numlist/3,
+        is_dict/1, is_dict/2, get_dict/3, put_dict/3, put_dict/4, dict_pairs/3,
+        atom_length/2, string_length/2, atom_string/2, atom_chars/2, string_chars/2,
+        atom_number/2, number_string/2, atom_concat/3, string_concat/3,
+        sub_atom/5, sub_string/5, downcase_atom/2, upcase_atom/2,
+        string_lower/2, string_upper/2, atomic_list_concat/2, atomic_list_concat/3
+    ]).
 
 %% ============================================================
 %% Tool contract validation (end_turn advisory)
@@ -4502,6 +4598,80 @@ repl_execute_frame(SessionId, GoalText, FrameId, Error) :-
         format(atom(Error), '~w', [ExecuteError])
     ).
 
+%% A hook uses an owned frame: interpret its body once, then validate outputs
+%% natively rather than exposing reserved host helpers to interpreted DML.
+repl_hook_frame(SessionId, GoalText, FrameId, Error) :-
+    catch((
+        read_repl_goal(SessionId, GoalText, Goal, Names),
+        memberchk('HookState'=HookState, Names), memberchk('HookDecision'=Decision, Names),
+        repl_initial_state(SessionId, nested, State),
+        create_frame_raw(SessionId, nested, 1,
+            deepclause_mi:repl_hook_solve(SessionId, Goal, State, HookState, Decision), FrameId),
+        Error = none
+    ), E, format(atom(Error), '~w', [E])).
+
+repl_hook_solve(SessionId, Goal, State, HookState, Decision) :-
+    nb_setval(current_session_id, SessionId),
+    once(mi_call(Goal, State, StateOut)),
+    repl_hook_result(HookState, Decision, Json),
+    store_memory_for_state(SessionId, StateOut),
+    render_binding(Json, Text), engine_yield(solution(['HookJson'-Text], true)).
+
+%% Work hook outputs are data, never serialized executable continuations.
+repl_hook_state(Text, Canonical) :-
+    string_length(Text, Length), Length =< 65536,
+    read_term_from_atom(Text, State, [syntax_errors(error)]),
+    repl_hook_state_value(State),
+    with_output_to(string(Canonical), write_term(State, [quoted(true), ignore_ops(true), max_depth(0)])).
+
+repl_hook_state_value(State) :-
+    ( ground(State), acyclic_term(State), hook_data(State, 32)
+    -> true
+    ; throw(error(domain_error(hook_state, 'expected bounded ground data'), _))
+    ).
+
+hook_data(Value, Depth) :-
+    Depth > 0,
+    ( atom(Value) -> true
+    ; string(Value) -> true
+    ; integer(Value) -> abs(Value) =< 9007199254740991
+    ; float(Value) -> float_class(Value, Class), memberchk(Class, [normal, subnormal, zero])
+    ; Next is Depth - 1,
+      ( is_list(Value) -> maplist(hook_data_at(Next), Value)
+      ; is_dict(Value), dict_pairs(Value, Tag, Pairs), atom(Tag),
+        maplist(hook_pair_at(Next), Pairs)
+      )
+    ).
+hook_data_at(Depth, Value) :- hook_data(Value, Depth).
+hook_pair_at(Depth, _-Value) :- hook_data(Value, Depth).
+
+repl_hook_result(State, Decision, Json) :-
+    repl_hook_state_value(State),
+    ( ground(Decision),
+      ( Decision == continue -> Action = continue, Text = ""
+      ; Decision == consume -> Action = consume, Text = ""
+      ; Decision = reply(Text), string(Text) -> Action = reply
+      ; Decision = reject(Text), string(Text) -> Action = reject
+      )
+    -> true
+    ; throw(error(domain_error(hook_decision, 'expected continue, reply(Text), or reject(Reason)'), _))
+    ),
+    with_output_to(string(StateText), write_term(State, [quoted(true), ignore_ops(true), max_depth(0)])),
+    string_length(StateText, Size),
+    ( Size =< 65536 -> true ; throw(error(resource_error(hook_state_size), _)) ),
+    atom_json_dict(Atom, _{state:StateText, action:Action, text:Text}, []), atom_string(Atom, Json).
+
+repl_hook_memory(SessionId, Json) :-
+    repl_get_memory(SessionId, harness, Memory),
+    maplist(hook_memory_entry, Memory, Entries),
+    atom_json_dict(Atom, Entries, []), atom_string(Atom, Json).
+hook_memory_entry(Message, Entry) :-
+    get_dict(role, Message, Role), memberchk(Role, [system, user, assistant]),
+    get_dict(content, Message, Content0), text_value(Content0, Content),
+    Base = _{role:Role, content:Content},
+    ( get_dict(hook_ref, Message, Ref) -> put_dict(ref, Base, Ref, WithRef) ; WithRef = Base ),
+    ( get_dict(media, Message, Media) -> put_dict(media, WithRef, Media, Entry) ; Entry = WithRef ).
+
 %% determine_agent_goal(+SessionId, +Args, -Goal)
 %% Args is a list of positional arguments - passed directly to agent_main
 %% Prefers arity that matches the number of arguments provided
@@ -4556,6 +4726,7 @@ step_engine(SessionId, Status, Content, Payload) :-
 process_engine_result(output(Text), output, Text, none) :- !.
 process_engine_result(media(Payload), media, '', Payload) :- is_dict(Payload), !.
 process_engine_result(html(Payload), html, '', Payload) :- is_dict(Payload), !.
+process_engine_result(download(Payload), download, '', Payload) :- is_dict(Payload), !.
 process_engine_result(log(Text), log, Text, none) :- !.
 process_engine_result(suspend(Continuation, Memory), suspend, '', payload{continuation: Continuation, memory: Memory}) :- !.
 process_engine_result(answer(Text), answer, Text, none) :- !.
@@ -4599,6 +4770,8 @@ process_engine_result(wait_form(FormId, Since, Timeout), wait_form, '',
     payload{formId: FormId, since: Since, timeout: Timeout}) :- !.
 
 %% proc_request_payload(+Request, -Payload)
+proc_request_payload(agent_self, payload{op: agent_self}) :- !.
+proc_request_payload(agent_post(To, Message), payload{op: agent_post, to: To, message: Message}) :- !.
 proc_request_payload(self, payload{op: self}) :- !.
 proc_request_payload(spawn(Goal), payload{op: spawn, goal: Goal}) :- !.
 proc_request_payload(spawn(Goal, Options), payload{op: spawn, goal: Goal, options: Options}) :- !.
@@ -5900,11 +6073,13 @@ mi_call_judgment(State, Specs, StateIn, StateOut) :-
     add_trace_entry(SessionId, llm_call, judgment, [Count], Depth),
     get_judge_backend(State1, Backend),
     get_required_judgments(State1, Requires),
+    get_model_spec(State1, ModelSpec),
     engine_yield(request_judgment(payload{
         state: State,
         questions: Questions,
         backend: Backend,
-        requires: Requires
+        requires: Requires,
+        modelSpec: ModelSpec
     })),
     wait_judgment_signal(SessionId),
     (   session_judgment_result(SessionId, Result)
@@ -6321,7 +6496,7 @@ mi_call(exec(ToolCall, Output), StateIn, StateOut) :-
         % `\+` around `exec` keep working.
         (   catch(get_dict(result, Result, Reason0), _, fail),
             format(string(Reason), '~w', [Reason0]),
-            sub_string(Reason, _, _, _, "Tool not found")
+            ( memberchk(ToolName, [agent_send,agent_recipients,agent_broadcast,run_workflow]) ; sub_string(Reason, _, _, _, "Tool not found") )
         ->  throw(error(tool_error(ToolName, Reason), context(exec/2, Reason)))
         ;   fail
         )
@@ -6405,6 +6580,36 @@ script_arg_string(Value, String) :-
 %% links, monitors, and naming. See docs/DML_REPL_PROCESSES_SPEC.md.
 %% Goals and messages cross the boundary as canonical term strings, so a
 %% process never shares a variable with its spawner (invariant A).
+
+%% Work conversation references are distinct from process pids/mailboxes.
+mi_call(agent_self(Agent), StateIn, StateIn) :-
+    !, get_session_id(SessionId), engine_yield(request_proc(agent_self)),
+    get_next_signal(SessionId, _),
+    retract(session_proc_result(SessionId, agent_self, Result)),
+    ( Result = ok(Agent) -> true ; throw(error(agent_inbox(Result), agent_self/1)) ).
+
+mi_call(agent_post(Agent, Message, Id), StateIn, StateIn) :-
+    !,
+    ( nonvar(Agent), Agent = agent_ref(Token), string(Token),
+      acyclic_term(Message), is_dict(Message), repl_inbox_data(Message, 32)
+    -> true ; throw(error(domain_error(agent_message, 'expected agent reference and data dict'), agent_post/3)) ),
+    term_string(Agent, To),
+    atom_json_dict(JsonAtom, Message, []), atom_string(JsonAtom, Json),
+    get_session_id(SessionId), engine_yield(request_proc(agent_post(To, Json))),
+    get_next_signal(SessionId, _),
+    retract(session_proc_result(SessionId, agent_post, Result)),
+    ( Result = ok(Id) -> true ; throw(error(agent_inbox(Result), agent_post/3)) ).
+
+%% Anonymous dict tags are harmless; values/keys must still be data, never goals.
+repl_inbox_data(Value, Depth) :-
+    Depth > 0,
+    ( nonvar(Value), atomic(Value) -> hook_data(Value, Depth)
+    ; nonvar(Value), Next is Depth - 1,
+      ( is_list(Value) -> maplist(repl_inbox_data_at(Next), Value)
+      ; is_dict(Value), dict_pairs(Value, _, Pairs), maplist(repl_inbox_pair(Next), Pairs) )
+    ).
+repl_inbox_data_at(Depth, Value) :- repl_inbox_data(Value, Depth).
+repl_inbox_pair(Depth, Key-Value) :- atom(Key), repl_inbox_data(Value, Depth).
 
 %% mi_call(self(?Pid), +StateIn, -StateOut)
 mi_call(self(Pid), StateIn, StateIn) :-
@@ -6650,6 +6855,72 @@ mi_call(now_ms(Milliseconds), StateIn, StateIn) :-
     !,
     get_time(Seconds),
     Milliseconds is round(Seconds * 1000).
+
+%% ============================================================
+%% Time zones
+%% ============================================================
+%%
+%% This engine is WebAssembly without tzdata: `stamp_date_time/3` understands
+%% 'UTC' and explicit integer offsets, but not IANA zone names (and not a
+%% 'Local' pseudo-zone). The host does have that database, so these predicates
+%% resolve a zone to the DST-correct integer offset for one instant and then
+%% reuse the ordinary date/time term. Nothing here reads the filesystem,
+%% network or a model, and no host permission is involved.
+%%
+%%   get_time(Stamp), zone_date_time(Stamp, 'Asia/Shanghai', DT)
+%%   get_time(Stamp), zone_date_time(Stamp, 'America/New_York', DT)
+%%   get_time(Stamp), local_date_time(Stamp, DT)
+%%
+%% `stamp_date_time/3` remains the primitive: these predicates only supply the
+%% offset it is missing. Use an explicit zone for reports whose audience is in
+%% that market; 'Local' follows the server's own zone and can move with DST.
+
+%% mi_call(zone_offset(+Zone, +Stamp, -OffsetSeconds), +StateIn, -StateOut)
+mi_call(zone_offset(Zone, _Stamp, 0), StateIn, StateIn) :-
+    Zone == 'UTC',
+    !.
+mi_call(zone_offset(Zone, _Stamp, Zone), StateIn, StateIn) :-
+    integer(Zone),
+    !.
+mi_call(zone_offset(Zone, Stamp, Offset), StateIn, StateOut) :-
+    !,
+    (   atom(Zone)
+    ->  true
+    ;   throw(error(type_error(atom, Zone),
+                context(zone_offset/3, 'pass an IANA zone atom such as Asia/Shanghai, America/New_York or Local')))
+    ),
+    (   number(Stamp)
+    ->  true
+    ;   throw(error(type_error(number, Stamp),
+                context(zone_offset/3, 'pass an epoch timestamp in seconds, normally from get_time/1')))
+    ),
+    mi_call(exec(dc_timezone(zone: Zone, stamp: Stamp), Result), StateIn, StateOut),
+    (   is_dict(Result),
+        get_dict(offset, Result, Found),
+        integer(Found)
+    ->  Offset = Found
+    ;   (   get_dict(error, Result, Why)
+        ->  true
+        ;   Why = 'the host could not resolve that time zone'
+        ),
+        throw(error(domain_error(timezone, Zone), context(zone_offset/3, Why)))
+    ).
+
+%% mi_call(zone_date_time(+Stamp, +Zone, -DateTime), +StateIn, -StateOut)
+%%
+%% `zone_offset/3` reports seconds east of UTC (the IANA convention), while
+%% `stamp_date_time/3` takes its integer zone as seconds *west* of UTC, so the
+%% sign is flipped here. Callers never see that difference.
+mi_call(zone_date_time(Stamp, Zone, DateTime), StateIn, StateOut) :-
+    !,
+    mi_call(zone_offset(Zone, Stamp, East), StateIn, StateOut),
+    West is -East,
+    stamp_date_time(Stamp, DateTime, West).
+
+%% mi_call(local_date_time(+Stamp, -DateTime), +StateIn, -StateOut)
+mi_call(local_date_time(Stamp, DateTime), StateIn, StateOut) :-
+    !,
+    mi_call(zone_date_time(Stamp, 'Local', DateTime), StateIn, StateOut).
 
 %% mi_call(serve(+Name, +Goal), +StateIn, -StateOut)
 %% Spawn a session-scoped process and register it under Name. Sugar over
@@ -6921,7 +7192,8 @@ mi_call(with_reasoning(Goal, Effort), StateIn, StateOut) :-
 %% Run Goal with a specific model, and optionally a reasoning level. `Spec` is a
 %% string — "provider:model", "provider:model#reasoning", "model",
 %% "model#reasoning" — or a model{provider, id, temperature, maxTokens, reasoning}
-%% dict. It applies to task/N, prompt/N and sample_token/N (not judgments).
+%% dict. It applies to task/N, prompt/N, sample_token/N and LLM-backed judgments.
+%% A judge backend with its own fixed model (for example Jev) keeps that model.
 mi_call(with_model(Spec, Goal), StateIn, StateOut) :-
     !,
     set_model_state(StateIn, Spec, ScopedState),
@@ -7124,6 +7396,41 @@ mi_call(output(Media), StateIn, StateIn) :-
 %% media_dict_keys(+Dict): a dict shaped like a media reference.
 media_dict_keys(Dict) :-
     ( get_dict(mime, Dict, _) ; get_dict(svg, Dict, _) ; get_dict(path, Dict, _) ; get_dict(data, Dict, _) ).
+
+%% A file reference, not executable HTML or inline bytes. The host validates access.
+mi_call(output(file(Path)), StateIn, StateIn) :-
+    !,
+    ( string(Path) -> File=Path ; atom(Path) -> atom_string(Path,File)
+    ; throw(error(type_error(file_path,Path),output/1)) ),
+    engine_yield(download(download{path:File})).
+
+%% Named workflow composition is a host capability. The host pins the catalog,
+%% validates types and applies depth/call/cancellation limits; drafts cannot call it.
+mi_call(run_workflow(Name, Inputs, Result), StateIn, StateOut) :-
+    !,
+    ( (string(Name);atom(Name)),is_dict(Inputs),dict_pairs(Inputs,_,Pairs),ground(Pairs) -> true
+    ; throw(error(domain_error(workflow_call,Name-Inputs),run_workflow/3)) ),
+    dict_pairs(Plain,_,Pairs),
+    mi_call(exec(run_workflow(name:Name,inputs:Plain),Result),StateIn,StateOut).
+
+%% Cross-Agent delivery is a host capability, separate from delegated process inbox refs.
+mi_call(agent_recipients(Agents), StateIn, StateOut) :-
+    !, mi_call(exec(agent_recipients,Agents),StateIn,StateOut).
+mi_call(agent_broadcast(Message, Report), StateIn, StateOut) :-
+    !,
+    ( ground(Message),is_dict(Message) -> true ; throw(error(domain_error(agent_message,Message),agent_broadcast/2)) ),
+    dict_pairs(Message,_,Pairs),dict_pairs(Plain,_,Pairs),
+    mi_call(exec(agent_broadcast(message:Plain),Report),StateIn,StateOut).
+mi_call(agent_send(Target, Message, Receipt), StateIn, StateOut) :-
+    !,
+    ( Target == recipient -> To=_{kind:"recipient"}
+    ; nonvar(Target), Target=existing(Id), (string(Id);atom(Id)) -> To=_{kind:"existing",id:Id}
+    ; nonvar(Target), Target=new(Options), is_dict(Options) -> To=Options.put(kind,"new")
+    ; throw(error(domain_error(agent_target,Target),agent_send/3)) ),
+    ( ground(Message), is_dict(Message) -> true
+    ; throw(error(domain_error(agent_message,Message),agent_send/3)) ),
+    dict_pairs(Message,_,Pairs), dict_pairs(Plain,_,Pairs),
+    mi_call(exec(agent_send(target:To,message:Plain),Receipt),StateIn,StateOut).
 
 %% mi_call(output(html(Path)), +StateIn, -StateOut)
 %% Present a workspace HTML file as an interactive miniapp.
@@ -8542,6 +8849,12 @@ is_mi_special_predicate(exec(_,_)).
 is_mi_special_predicate(run_script(_,_,_)).
 is_mi_special_predicate(spawn(_,_)).
 is_mi_special_predicate(spawn_opt(_,_,_)).
+is_mi_special_predicate(agent_self(_)).
+is_mi_special_predicate(agent_post(_,_,_)).
+is_mi_special_predicate(agent_send(_,_,_)).
+is_mi_special_predicate(run_workflow(_,_,_)).
+is_mi_special_predicate(agent_recipients(_)).
+is_mi_special_predicate(agent_broadcast(_,_)).
 is_mi_special_predicate(self(_)).
 is_mi_special_predicate(send(_,_)).
 is_mi_special_predicate(receive(_)).
@@ -8555,6 +8868,9 @@ is_mi_special_predicate(whereis(_,_)).
 is_mi_special_predicate(sleep(_)).
 is_mi_special_predicate(make_ref(_)).
 is_mi_special_predicate(now_ms(_)).
+is_mi_special_predicate(zone_offset(_,_,_)).
+is_mi_special_predicate(zone_date_time(_,_,_)).
+is_mi_special_predicate(local_date_time(_,_)).
 is_mi_special_predicate(serve(_,_)).
 is_mi_special_predicate(serve(_,_,_)).
 is_mi_special_predicate(service_cast(_,_)).

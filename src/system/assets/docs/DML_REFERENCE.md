@@ -12,6 +12,11 @@ Facts and rules use Prolog syntax and end with periods. Predicates are identifie
 by name/arity (ALL inputs and outputs). `agent_main/N` is an OPTIONAL positional
 run entry point; all its arguments are inputs. Libraries and explicit workflow
 or goal calls can name any predicate. Normal Work conversation uses shell/1.
+An agent shell may opt into `inbox: _{sources:[process]}` (Work contract 3).
+Capture agent_self/1 in the owning foreground, pass the reference to children,
+and agent_post/3 their data results to schedule another on_message turn without a
+human/browser. See shell/processes topics for provenance, consume, limits and
+restore semantics. No custom input loop or automatic process recovery is implied.
 `doc(Name/Arity, Text)` describes modes and an example; `module_doc(Text)` describes
 purpose; `schema/2` defines model data shapes; `script_file/2` links bundled files.
 Use distinct script link/predicate names, e.g. extract_py versus extract/2.
@@ -66,15 +71,22 @@ text/vision and fails if no image backend is configured.
 `push_context(clear)` also starts empty. Use with_fresh_memory for normal scopes.
 A nested task in a tool starts fresh; explicit arguments carry context. Processes
 have independent memory. A fresh prompt does not see attached images.
+Opt-in Work `on_start`/`on_message` hooks bridge their successful DML memory edits
+into the agent's effective messages. Hooks use `Hook(Context,StateIn,StateOut,Decision)`;
+message decisions are continue, reply(Text), or reject(Reason). Return normally,
+not through answer/suspend. See `shell` for state, provenance and lifecycle rules.
 
 `with_tools([Name,...], Goal)` limits nested task tools; `without_tools` excludes
-names. `with_model(Spec, Goal)` uses a different available model for scoped calls;
-string specs use provider:model and optional #reasoning, or a model dict.
-`with_reasoning(Goal, Level)` (GOAL FIRST) scopes supported reasoning effort.
-`with_recipe(Goal, Query)` adds transient recipe context when the embedding has
-configured a recipe library; it is not persistent memory. These scopes do not
-change judgment backend; see judgments section for with_judgment/require_judgment.
-Never invent a model id or infer credentials. Use current models/catalog.
+names. `with_model(Spec, Goal)` uses a different available model for scoped
+task/prompt/llm calls, sample_token/2-3, and LLM-backed judgments; string specs
+use provider:model and optional #reasoning, or a model dict. It does not switch
+the judgment backend: fixed-model backends (Jev, mock, custom services) keep
+their own model. `with_reasoning(Goal, Level)` (GOAL FIRST) scopes supported
+reasoning effort. `with_recipe(Goal, Query)` adds transient recipe context when
+the embedding has configured a recipe library; it is not persistent memory. Use
+`with_judgment`/`require_judgment` to choose the judgment backend or require a
+capability. Never invent a model id or infer credentials. Use current
+models/catalog.
 
 ## Sampling
 
@@ -85,11 +97,55 @@ use that fallback as evidence that an external condition was verified.
 This is for a grammar/label frontier, not a replacement for typed task outputs.
 `with_model` applies to it. For a semantic bounded choice prefer choose/4.
 
+## Clock and date
+
+`get_time(Stamp)` reads runtime epoch seconds without a host tool, and needs no
+network or model. For UTC today: `stamp_date_time(Stamp,DT,'UTC'),
+format_time(string(Date),"%Y-%m-%d",DT)`.
+
+The engine is WebAssembly without tzdata, so `stamp_date_time/3` accepts only
+`'UTC'` or an explicit integer offset in seconds — an IANA zone name there is a
+domain error. Use the zone predicates instead; they resolve DST at that instant
+through the host's time-zone database and then call `stamp_date_time/3`:
+
+```prolog
+today_in(Zone, Date) :-
+    get_time(Stamp),
+    zone_date_time(Stamp, Zone, DT),
+    format_time(string(Date), "%Y-%m-%d", DT).
+
+market_date_ny(Date) :- today_in('America/New_York', Date).
+today_local(Date) :- get_time(Stamp), local_date_time(Stamp, DT),
+                     format_time(string(Date), "%Y-%m-%d", DT).
+```
+
+`zone_offset(Zone, Stamp, OffsetSeconds)` returns the offset east of UTC
+(`28800` for UTC+8) when you need the number itself. Pass it to
+`stamp_date_time/3` as `-OffsetSeconds`: that builtin's integer zone counts
+seconds *west* of UTC, the opposite sign. `zone_date_time/3` already does this. `'Local'` means the server's own zone and can change with DST, so
+name an explicit market zone for dated market reports. Use get_time first; Date is
+an ISO date string. A market-local date and last trading
+session require an explicit timezone/calendar policy. See authoring for a recipe.
+
+## Workflow calls
+
+Same-module predicates are ordinary Prolog calls. With the serve host capability,
+`run_workflow(Name, InputsDict, Result)` invokes an existing named workflow using
+the root turn's pinned catalog. Inspect reference topic workflows first. Check
+Result.ok/status/error and consume Result.outputs by exact named key. Typed inputs,
+cancellation, depth/call limits and normal runtime permissions apply. Authors may
+inspect the catalog and execute real workflows from draft tests under the same
+configured host policy; external effects are not rolled back.
+No implicit host grant exists in other SDK embeddings. See shell for a full recipe.
+
 ## Host calls and scripts
 
 `exec(Tool(key: Value,...), Result)` invokes a CURRENT registered host capability.
 Do not copy an arbitrary tool name from another embedding. Read topic tools for
-actual schemas; topic python is the browser Python contract.
+actual schemas and draft/published scope restrictions; topic python is the browser
+Python contract, not a promise that Python is registered here. Tool-free prompts
+cannot search. Fresh retrieval needs actual permitted tools/network and cited,
+dated evidence; never silently substitute model knowledge or offline fixtures.
 
 `run_script(Name, Args, Value)` resolves script_file(Name, Path), stringifies atomic
 arguments, checks exitCode and parses JSON stdout (else returns stdout).
@@ -128,7 +184,38 @@ and terminates execution via the answer commit; it does NOT commit code edits.
 Workflow/helper/tool outputs must be bound arguments and normal return, not answer.
 
 `output(media(Path))`, `output(media{svg: Svg})` display images; `save_image/2`
-saves a reference. Browser `output(html(Path))` renders a workspace miniapp.
+saves a reference. Browser `output(html(Path))` renders a workspace miniapp in
+hosts that support it (serve does not execute HTML on the Work origin).
+`output(file("reports/result.csv"))` emits a downloadable workspace-file reference;
+serve validates it and displays a file-icon ribbon. A serve Work Agent can use
+`download_file`, or a relative Markdown link, for the same presentation. Private
+runtime/auth files, traversal and symlinks are rejected; downloads require auth.
+
+In serve Work turns and workflows,
+`agent_send(existing(AgentIdOrUniqueName), message{text:Text}, Receipt)` sends to
+an explicitly addressed Work Agent. Enable **Allow incoming messages** separately
+on each receiving Agent (`allowMessages:true` in the host API). Multiple Agents
+may opt in; there is no workspace default and no run-specific recipient grant.
+Names must be exact and unique; IDs survive renames. Disabled, deleted, Develop,
+and closed/saved Agents reject delivery (reopen saved Agents explicitly).
+The host rechecks permission on every send. DML cannot enable receivers.
+`recipient` is only a legacy explicitly supplied run address alias, not a default
+or permission grant. `new(_{title:"Review"})` still requires explicit creation
+permission and creates one receive-enabled result Agent per run.
+Receipt fields `status`, `agent`, `message` acknowledge durable queue acceptance,
+not an Agent reply. Messages have workflow provenance, do not grant authority,
+and never trigger Develop authoring. Tests record previews without sending.
+`agent_recipients(Agents)` lists minimal live opted-in Work Agent IDs/names/status;
+busy Agents may queue messages. It excludes authors, runs and closed/disabled
+recipients and does not grant authority or reopen them. `agent_broadcast(message{text:Text},Report)`
+snapshots those recipients, excludes a sending Agent itself, and independently
+rechecks each acceptance with concurrency two. `Report` has `accepted`, `failed`,
+`skipped` counts and `results`; individual failures do not abort other recipients.
+The existing 16-attempt operation budget applies; cancellation skips unsent work,
+not accepted messages. No automatic retries or reply wait. Empty audiences succeed
+with zero counts. Draft tests use the same live discovery and real delivery with
+normal receive permissions and operation limits; they are not message previews.
+These optional host capabilities do not change `agent_post/3` process references.
 Read media for distinctions between display, vision and generation.
 
 ## Data and schemas
@@ -241,7 +328,8 @@ Choose returns a supplied atom; verify is yes/no/unknown. Supply real evidence;
 judgments do not see task memory/images and are not a guarantee of external state.
 `with_judgment(Backend, Goal)` selects a configured backend;
 `require_judgment(Capability, Goal)` requires calibrated/probability/etc support.
-`with_model` does not select the judgment backend. Inspect actual registration.
+`with_model` scopes the model used by an LLM-backed judge (`llm`) but does not
+select the backend; Jev, mock, and custom fixed-model backends keep their model.
 
 ## Constraint search
 

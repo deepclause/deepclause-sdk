@@ -215,6 +215,9 @@ export class DmlProcessExecutor implements ProcessBackend {
       case 'tool_call':
         ctx.emit({ type: 'tool', content: formatToolEvent(event) });
         break;
+      case 'download':
+        if (event.download) ctx.emit({type:'download',download:event.download});
+        break;
       case 'output':
       case 'answer':
         if (event.content) ctx.emit({ type: 'output', content: event.content });
@@ -231,6 +234,9 @@ export class DmlProcessExecutor implements ProcessBackend {
     signal?: AbortSignal,
   ): Promise<ProcessRequestResult> {
     switch (request.op) {
+      case 'agent_self':
+      case 'agent_post':
+        return this.parent.handleAgentInboxRequest(request, { pid, name: this.host.info(pid)?.name ?? 'subagent' });
       case 'self':
         return { key: 'self', term: pidTermText(pid) };
 

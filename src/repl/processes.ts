@@ -158,13 +158,14 @@ export class MailboxFullError extends Error {
 /** Plain-data lifecycle event for the service sink (spec §8.4). */
 export interface ProcessEvent {
   type: 'started' | 'state' | 'activity' | 'output' | 'answer' | 'exited'
-    | 'stream' | 'reasoning' | 'tool' | 'model';
+    | 'stream' | 'reasoning' | 'tool' | 'model' | 'download';
   at: number;
   pid: Pid;
   name: string;
   state?: ProcessState;
   activity?: string;
   content?: string;
+  download?: {path:string;name?:string;size?:number};
   /** For 'stream'/'reasoning': the final chunk of a run. */
   done?: boolean;
   answer?: unknown;

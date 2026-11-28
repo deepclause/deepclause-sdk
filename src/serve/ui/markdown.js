@@ -2,6 +2,8 @@
 // HTML fences, dc.call bridge, workspace bridge, or remote media embeds.
 import { marked } from '/marked.js';
 import DOMPurify from '/purify.js';
+let presentFile;
+export function configureFileRenderer(renderer){presentFile=renderer;}
 marked.setOptions({ gfm: true, breaks: true });
 export function markdown(text) {
   const root = document.createElement('div'); root.className = 'markdown';
@@ -11,7 +13,14 @@ export function markdown(text) {
     ALLOWED_ATTR: ['href', 'title', 'start', 'align'],
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
   }));
-  for (const link of root.querySelectorAll('a')) { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+  for (const link of root.querySelectorAll('a')) {
+    const href = link.getAttribute('href') || '';
+    // Ordinary relative Markdown links are workspace file references, not executable embeds.
+    if (presentFile && href && !/^(?:[a-z][a-z0-9+.-]*:|\/|#)/i.test(href)) {
+      try { const path = decodeURIComponent(href); link.replaceWith(presentFile({path},link.textContent)); }
+      catch { link.removeAttribute('href'); }
+    } else { link.target = '_blank'; link.rel = 'noopener noreferrer'; }
+  }
   for (const pre of root.querySelectorAll('pre')) {
     const copy = document.createElement('button'); copy.className = 'btn small code-copy'; copy.type = 'button'; copy.textContent = 'Copy';
     copy.onclick = async () => {

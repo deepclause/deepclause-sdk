@@ -1,0 +1,49 @@
+% Work-only shell: deepclause serve sdk-examples/hooked-agent.dml
+% No agent_main/input loop is needed. Configure the named math model first,
+% or remove with_model/2 below to use the session's default model for maths.
+
+shell(_{
+    kind: agent,
+    system: "You are a helpful, concise assistant.",
+    welcome: "Hi! Ask me about maths, writing, or anything else.",
+    host_tools: [],
+    tools: [],
+    workflows: [],
+    hooks: _{
+        on_start: "initialize",
+        on_message: "route_message"
+    }
+}).
+
+initialize(_Context, _State0, State, continue) :-
+    system("Give concise answers. If you are unsure, say so."),
+    State = state{turns: 0, last_route: none}.
+
+route_message(Context, State0, State, Decision) :-
+    get_dict(message, Context, Message),
+    get_dict(turns, State0, PreviousTurns),
+    Turns is PreviousTurns + 1,
+    classify(Message, Route),
+    State = state{turns: Turns, last_route: Route},
+    user("Harness routing note for this turn: {Route}."),
+    (   Route == math
+    ->  compute_answer(Message, Reply), Decision = reply(Reply)
+    ;   Decision = continue
+    ).
+
+classify(Message, Route) :-
+    with_tools([], prompt(
+        "Classify the message as exactly one word: MATH, TEXT, or OTHER. MATH is arithmetic, counting, or numeric calculation. TEXT is writing, explaining, or editing text. Message: {Message}",
+        string(Raw)
+    )),
+    string_lower(Raw, Lower),
+    (   sub_string(Lower, _, _, _, "math") -> Route = math
+    ;   sub_string(Lower, _, _, _, "text") -> Route = text
+    ;   Route = other
+    ).
+
+compute_answer(Message, Reply) :-
+    with_model("deepseek:deepseek-flash", with_tools([], prompt(
+        "Compute the arithmetic in the message. Give the numeric answer and one short sentence of working. Message: {Message}",
+        string(Reply)
+    ))).

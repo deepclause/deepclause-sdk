@@ -96,6 +96,52 @@ capability, not a sandbox: only grant it to trusted harnesses/users. `serve`
 registers bash by default; `--no-tools` disables it. DML workflows can use
 `exec(bash(...), Result)` independently of whether bash is exposed to the assistant.
 
+## Stateful DML agent hooks
+
+An agent shell may declare `hooks: _{on_start: "initialize", on_message: "route_message"}`.
+Each backing predicate has arity **4**: `Hook(Context, StateIn, StateOut, Decision)`.
+Hooks are invoked by the host, not advertised as model-callable tools.
+
+- `on_start` runs lazily before the first user message of a new conversation.
+  Initial state is `state{}`; return ground data and `continue`.
+- `on_message` receives a dict with `version`, `event`, `session_id`, `turn`, and
+  `message` (the original user string). Return `continue`, `reply(Text)`, or
+  `reject(Reason)`. Direct replies make no outer assistant call; nested DML model
+  calls and optional serve title generation still count as their own usage.
+- The incoming message is already staged. `system/1` and `user/1` edit the
+  effective model context, **not** the visible user transcript. Successful edits
+  reach subsequent hook tasks and the default assistant. Do not append the original
+  message again. `clear_memory` can rebuild editable context but cannot erase host
+  policy; fresh-memory scopes retain their isolation.
+- State is separate from messages. Use ground tagged dicts, lists, strings, atoms,
+  finite numbers, and safe integers; depth is limited to 32 and serialized state
+  to 64 KiB. No variables, closures, cycles, process handles, or implicit execution.
+- State/context persist with the SDK snapshot. Initialization is never rerun on
+  restore. Failed/interrupted initialization requires a new conversation, not
+  silent side-effect replay. Missing required hook snapshots fail closed. Snapshot
+  commits use temp-and-rename; browser OPFS durability is limited by its filesystem
+  shim, not a transactional database. Merely inspecting/listing a session does not
+  run hooks.
+- Failed/cancelled hooks discard staged memory/state and never fall through.
+  Rejection commits validated state only, not staged messages or the rejected input.
+  Successful hook transitions remain committed if a later model call fails.
+- Hooks use foreground Work policy, scoped models/tools, the shared turn model
+  budget, cancellation, and a 30-second per-hook wall-clock bound (native Prolog
+  preemption still depends on the host). Side effects are not rolled back.
+- Hook task streams/output are technical activity; only `reply(Text)` publishes a
+  direct assistant reply. `answer/1` and `suspend/1` are not hook return mechanisms.
+  Steering is currently refused for hook-enabled agents; send a new turn when idle.
+
+Manual workflows, background processes, Develop, compaction, and title generation
+never invoke these agent hooks. Declared workflows still provide `run_workflow` to
+the default assistant. `on_tool_call`, `on_tool_result`, and `on_response` remain
+planned and are rejected if declared; this release implements start/message hooks.
+
+See [`../sdk-examples/hooked-agent.dml`](../sdk-examples/hooked-agent.dml) for the
+math/text router and [`WORK_AGENT_HOOKS_PLAN.md`](WORK_AGENT_HOOKS_PLAN.md) for the
+later phases. Hook-bearing shells require Work contract **2** or newer; inboxes
+and the process-only `consume` decision require Work contract **3**.
+
 ## Types, execution and outcomes
 
 Supported Work boundary types are `string`, `integer`, `number`, `boolean`, `file`.
@@ -207,3 +253,17 @@ version and Work contract version. Web sync checks it before copying assets;
 dev/build and worker handshakes reject incompatible builds. Web Help displays the
 identity. Package version alone is not enough to identify an unreleased branch.
 No package publication or Git push is performed by these commands.
+
+## Process-driven agent turns
+
+Work contract **3** adds an opt-in `inbox: _{sources:[process]}` agent endpoint.
+Capture `agent_self/1` in the owning foreground and pass it explicitly to workers;
+`agent_post/3` queues bounded data and wakes the existing on_message/assistant
+pipeline when idle. Source/provenance is preserved; process-only consume can
+update state/context without a model response. It never impersonates a human or
+bypasses approvals. Serve dispatches without a browser. Restore holds pending
+inputs and never replays running deliveries or restarts processes.
+
+See [Work-agent inboxes](WORK_AGENT_INBOX.md) for limits, host APIs, durability and
+pause/resume. The runnable [generic subagent coordinator](../sdk-examples/subagent-inbox.dml)
+launches bounded, tool-free model workers on human request and posts results back.

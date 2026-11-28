@@ -24,6 +24,10 @@ export interface EnvironmentBlockOptions {
    * the model calls a tool that does not exist.
    */
   capabilityTool?: string;
+  /** Actual DML capability registry. An empty list means no host capabilities. */
+  capabilityTools?: string[];
+  /** Embeddings with scoped DML task tools must not label those as host grants. */
+  capabilityLabel?: string;
   /** Injectable clock, so tests do not depend on the wall calendar. */
   now?: Date;
 }
@@ -59,11 +63,13 @@ export function describeNow(now: Date = new Date()): string {
  * the host: that is the WASM filesystem's mount, which is always there.
  */
 export function describeEnvironment(options: EnvironmentBlockOptions = {}): string {
-  const { workspacePath, environment, capabilityTool } = options;
+  const { workspacePath, environment, capabilityTool, capabilityTools } = options;
   const sandboxed = environment?.sandboxed ?? false;
   const workspace = workspacePath ?? process.cwd();
   const label = environment?.backendLabel ?? 'unknown';
-  const tool = capabilityTool ?? 'bash';
+  const tool = capabilityTools === undefined ? capabilityTool ?? 'bash'
+    : capabilityTools.includes(capabilityTool ?? 'bash') ? capabilityTool ?? 'bash'
+    : capabilityTools.includes('python') ? 'python' : undefined;
   const lines = [
     'EXECUTION ENVIRONMENT',
     `- Capability backend: ${label}${environment?.description ? ` (${environment.description})` : ''}.`,
@@ -71,17 +77,18 @@ export function describeEnvironment(options: EnvironmentBlockOptions = {}): stri
 
   if (!sandboxed) {
     lines.push(
-      `- There is NO sandbox: \`exec(${tool}(...))\` and the capability tool run as your user `
+      `- There is NO sandbox: ${tool ? `\`exec(${tool}(...), Result)\` and the capability tool run` : 'Any granted host shell would run'} as your user `
         + 'account. Writes outside the workspace are real files on this machine and '
         + 'persist, and a `rm` is a real `rm`.',
     );
   } else {
     lines.push(
-      `- \`exec(${tool}(...))\` is isolated by ${environment?.description}. Writes outside `
+      `- ${tool ? `\`exec(${tool}(...), Result)\` is isolated` : 'Host execution is isolated'} by ${environment?.description}. Writes outside `
         + 'the workspace stay inside that sandbox and are gone when it ends.',
     );
   }
 
+  if (capabilityTools !== undefined) lines.push(`- Registered ${options.capabilityLabel ?? 'DML host capabilities'}: ${capabilityTools.join(', ') || 'none'}. Tool schemas are authoritative; examples never grant absent tools.`);
   lines.push(
     `- Workspace, as your own tools see it: ${workspace}`,
     `- Workspace, inside DML and \`exec\`: ${SANDBOX_WORKSPACE_PATH} — and it is the `
@@ -100,10 +107,12 @@ export function describeEnvironment(options: EnvironmentBlockOptions = {}): stri
 }
 
 /** `NOW` — always recomputed, so a long session does not read yesterday's date. */
-export function describeCurrentTime(now: Date = new Date(), capabilityTool = 'bash'): string {
-  const lookup = capabilityTool === 'bash'
-    ? 'run `date` (or `exec(bash(argv: ["date", "-Is"]))`)'
-    : 'use the host tool, e.g. `exec(python(code: "import datetime; print(datetime.datetime.now().isoformat())"), R)`';
+export function describeCurrentTime(now: Date = new Date(), _capabilityTool = 'bash'): string {
+  const lookup = 'use DML `get_time(Stamp)` (no host tool required). For a UTC date: '
+    + '`stamp_date_time(Stamp, DT, \'UTC\'), format_time(string(Date), "%Y-%m-%d", DT)`. '
+    + 'For an IANA zone (DST-correct, e.g. a market clock) use '
+    + '`zone_date_time(Stamp, \'America/New_York\', DT)`; `local_date_time(Stamp, DT)` follows the host zone. '
+    + 'This engine has no tzdata, so `stamp_date_time/3` itself accepts only UTC or an integer offset in seconds.';
   return [
     'NOW',
     `- ${describeNow(now)}`,

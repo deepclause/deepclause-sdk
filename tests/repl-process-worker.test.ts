@@ -97,6 +97,7 @@ function stubSession(log: { tools: string[]; models: number; inputs: string[] })
     getSessionId: () => 's',
     workspacePathValue: () => undefined,
     harnessText: async () => stubSnapshot.text,
+    harnessModuleSources:()=>[],
     processSnapshotFor: () => stubSnapshot,
     setProcessSnapshot: () => undefined,
     currentHarnessVersion: () => stubSnapshot.version,
