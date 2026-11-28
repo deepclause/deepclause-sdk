@@ -135,6 +135,8 @@ export interface LLMBackendMedia {
 }
 
 export interface LLMBackendMessage {
+  /** SDK-only provenance; stripped before sending requests to a backend. */
+  contextOrigin?: 'hook' | 'process' | 'workflow' | 'agent';
   role: 'system' | 'user' | 'assistant' | 'tool';
   content: string;
   /** Resolved media bytes to send with this message. */
@@ -172,6 +174,12 @@ export interface LLMBackendRequest {
   onReasoning?: (chunk: string) => void;
   /** Per-call model override from `with_model/2`. */
   target?: ResolvedModel;
+  /**
+   * Per-call reasoning effort from `with_reasoning/2` or a `#level` model
+   * scope: `none`, `low`, `medium`, `high` (or a provider's own level). Backends
+   * that cannot change it ignore the field; the configured level still applies.
+   */
+  reasoning?: string;
 }
 
 export interface LLMBackendResponse {
@@ -323,7 +331,9 @@ export interface FormSubmitPayload {
 }
 
 export interface DMLEvent extends FrameEventMeta {
-  type: 'output' | 'log' | 'diagnostic' | 'answer' | 'input_required' | 'error' | 'finished' | 'stream' | 'reasoning' | 'tool_call' | 'model_call' | 'usage' | 'memory_compaction' | 'task_activity' | 'solution' | 'meta_result' | 'media' | 'html' | 'form' | 'suspend' | 'workflow_result';
+  agentMessage?: import('./repl/agent-inbox.js').AgentMessage;
+  agentInbox?: import('./repl/agent-inbox.js').AgentInboxStatus;
+  type: 'agent_message' | 'agent_inbox' | 'output' | 'log' | 'diagnostic' | 'answer' | 'input_required' | 'error' | 'finished' | 'stream' | 'reasoning' | 'tool_call' | 'model_call' | 'usage' | 'memory_compaction' | 'task_activity' | 'solution' | 'meta_result' | 'media' | 'html' | 'download' | 'form' | 'suspend' | 'workflow_result';
   content?: string;
   /**
    * Severity of a `log` event. Prolog's own stderr arrives this way; `warning`
@@ -335,6 +345,8 @@ export interface DMLEvent extends FrameEventMeta {
   channel?: 'stdout' | 'stderr';
   /** Media produced by a step (path in the workspace, optional inline base64). */
   media?: { path?: string; mimeType: string; data?: string; kind?: string };
+  /** Workspace file reference; hosts must validate before serving and force attachment downloads. */
+  download?: { path: string; name?: string; size?: number };
   /** A declared workflow's truthful, typed terminal result. */
   workflow?: { name: string; result: import('./work/index.js').WorkResult; harness: string; hash: string; version?: number };
   /** Workspace HTML miniapp produced by `output(html(Path))`. */
@@ -428,6 +440,12 @@ export interface ToolDefinition {
   parameters: JsonSchema;
   /** Function to execute the tool */
   execute: (args: Record<string, unknown>, context?: ToolExecutionContext) => Promise<unknown>;
+  /**
+   * Runtime support (e.g. host clock/zone lookup), not a user-facing capability.
+   * It stays executable from DML but is left out of capability reports and the
+   * model's tool catalog.
+   */
+  internal?: boolean;
 }
 
 /**
@@ -558,9 +576,15 @@ export interface SchemaField {
 export interface ShellWorkflowArg {
   name: string;
   type: string;
+  description?: string;
+  /** Inputs are required unless a default is declared (or required is false). */
+  required?: boolean;
+  /** Optional inputs require a typed default; empty strings remain real values. */
+  default?: string | number | boolean;
 }
 
 export interface ShellWorkflow {
+  description?:string;
   name: string;
   goal: string;
   inputs: ShellWorkflowArg[];
@@ -574,6 +598,8 @@ export interface ShellTool extends ShellWorkflow {
 
 /** `shell/1` (or `shell/3`) presentation contract for Work mode. */
 export interface ShellSpec {
+  /** Opt-in autonomous input from explicitly delegated session processes. */
+  inbox?: { sources: ['process']; max_pending?: number; max_auto_turns?: number };
   kind: 'agent' | 'workflow';
   system: string;
   hostTools: string[];
@@ -582,6 +608,8 @@ export interface ShellSpec {
   /** User-facing recurring tasks. */
   workflows: ShellWorkflow[];
   welcome: string;
+  /** Explicit DML lifecycle callbacks (arity 4), never model-callable tools. */
+  hooks?: Partial<Record<'on_start' | 'on_message', string>>;
 }
 
 export interface TypedVar {

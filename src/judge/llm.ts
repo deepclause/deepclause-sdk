@@ -113,6 +113,7 @@ export function createLLMJudgeBackend(options: LLMJudgeBackendOptions = {}): Jud
   return {
     id: 'llm',
     capabilities: LLM_CAPABILITIES,
+    supportsModelOverride: true,
     async complete(request: JudgeBackendRequest) {
       const messages: MemoryMessage[] = [
         {
@@ -121,15 +122,19 @@ export function createLLMJudgeBackend(options: LLMJudgeBackendOptions = {}): Jud
         },
         { role: 'user', content: buildJudgePrompt(request.state, request.questions) },
       ];
+      // A with_model/2 scope wins over the backend's configured model. Without
+      // one, preserve the judge selection built from the session model.
+      const target = request.target;
       const { text, usage } = await generateLlmReply({
         messages,
         modelOptions: {
-          provider: options.provider ?? 'openai',
-          model: options.model ?? request.model ?? 'gpt-4o-mini',
-          temperature: options.temperature ?? 0,
-          maxOutputTokens: options.maxTokens,
+          provider: target?.provider ?? options.provider ?? 'openai',
+          model: target?.id ?? options.model ?? request.model ?? 'gpt-4o-mini',
+          temperature: target?.temperature ?? options.temperature ?? 0,
+          maxOutputTokens: target?.maxTokens ?? options.maxTokens,
           baseUrl: options.baseUrl,
           providerOptions: options.providerOptions,
+          target,
         },
         signal: request.signal,
         llmBackend: options.llmBackend,

@@ -275,6 +275,8 @@ program
   .option('--plain', 'No color/formatting')
   .option('--json', 'Emit events as JSON lines')
   .option('--sandbox', 'Run shell tools inside AgentVM instead of the local workspace shell')
+  .option('--allow-network', 'Allow AgentVM outbound TCP/UDP networking')
+  .option('--no-allow-network', 'Disable AgentVM networking, overriding configuration')
   .option('--trace <file>', 'Save execution trace to file')
   .option('--dry-run', 'Show what would be executed without running')
   .option('--model <model>', 'Override configured model (provider/model)')
@@ -305,6 +307,7 @@ program
         plain: options.plain,
         json: options.json,
         sandbox: options.sandbox,
+        allowNetwork: options.allowNetwork,
         trace: options.trace,
         dryRun: options.dryRun,
         model,

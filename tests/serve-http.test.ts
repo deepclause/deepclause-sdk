@@ -47,7 +47,7 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
   it('serves a bundled UI, validates auth/Origin and runs typed Work without assistant calls', async () => {
     let calls = 0;
     const { serve, request, id, workspace } = await setup({ backend: { complete: async () => { calls++; return { text: 'Hi' }; } } });
-    const ui = await fetch(serve.url); expect(await ui.text()).toContain('DeepClause Work');
+    const ui = await fetch(serve.url); expect(await ui.text()).toContain('DeepClause Harness');
     expect((await fetch(serve.url + '/app.js')).status).toBe(200);
     expect((await fetch(serve.url + '/api/sessions')).status).toBe(401);
     const badHostStatus = await new Promise<number | undefined>(resolve => { http.get(serve.url + '/api/sessions', { headers: { host: 'evil.example', authorization: `Bearer ${serve.token}` } }, response => { response.resume(); resolve(response.statusCode); }); });
@@ -277,7 +277,7 @@ describe('Work HTTP server (requires npm run build for workers)', () => {
     const response = await fetch(restarted.url + '/api/sessions', { headers: { authorization: `Bearer ${restarted.token}` } });
     const list = await response.json() as any;
     expect(list.sessions.find((session: any) => session.id === id)).toMatchObject({ state: 'closed', managedProcesses: [{ state: 'interrupted', desiredState: 'stopped' }] });
-    expect(list.sessions.filter((session: any) => session.state === 'ready')).toHaveLength(1);
+    expect(list.sessions.filter((session: any) => session.state === 'ready')).toHaveLength(0); // Restart never adds a blank Agent.
     expect(await fs.readFile(path.join(stateDir, 'events.jsonl'), 'utf8')).toContain('saved');
     await fs.symlink('..', path.join(workspace, 'state-link'));
     await expect(startServe({ workspace, file: 'harness.dml', stateDir: 'state-link/state', port: 0, model: 'test', provider: 'openai', backend: { complete: async () => ({ text: '' }) } })).rejects.toThrow('symlinks');

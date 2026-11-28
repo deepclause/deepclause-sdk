@@ -704,9 +704,24 @@ documentation. Select the base model with `--model`, or load a stored slot with
 `.pi/deepclause/repl` fallback). The UI reuses
 DeepClause web branding, styling and safe Markdown rendering. Bash is enabled for
 DML by default (`--no-tools` disables it); `host_tools: [bash]` explicitly exposes
-it to the Work assistant. There is no Develop/raw-goal HTTP API. Use `--host` and
-`--port` to select the listening interface; network exposure requires a token and
-`--public-url`.
+it to the Work assistant. **Create workflow** opens a separate Develop Agent with
+guidance to discuss and agree a plan in the normal conversation before editing.
+It uses existing REPL transactions and bounded tests with real host capabilities; commits activate versioned
+workflows without a restart. Authors can discover and
+reuse existing typed workflows with DML `run_workflow(Name, Inputs, Result)`;
+root-turn revision pins, cancellation and cycle/depth/call limits apply. Drafts use
+the configured real host capabilities, including Bash and live workflow calls;
+external effects are not rolled back. Forms preserve field descriptions and typed defaults.
+Run workflows manually or through bounded, explicitly enabled schedules,
+and deliver results to another Agent's durable inbox. **Files** opens a workspace
+browser; file forms support uploads/picking, and Agents/DML can present download
+ribbons. There is no arbitrary raw-goal HTTP dispatch for Work. See
+[live workflows, scheduling and files](docs/SERVE_WORKFLOWS.md). Use `--host` and
+`--port` to select the listening interface; network exposure always requires an
+explicit token and normally `--public-url`. Host and Origin validation are enabled
+by default; opt out independently with `--no-host-check` and `--no-origin-check`.
+Only disabling both makes `--public-url` optional. Authentication remains required,
+and disabling checks does not enable CORS.
 
 Serve state and its batched JSONL event journal live under
 `.pi/deepclause/serve/`; no legacy workspace initialization is required. Stable
@@ -741,8 +756,18 @@ channel.
 
 ```bash
 deepclause repl --sandbox      # run bash inside the AgentVM micro-VM
+deepclause repl --sandbox --allow-network  # explicit outbound VM TCP/UDP
+deepclause run skill.dml --sandbox --no-allow-network  # override configured VM networking
 deepclause repl --no-tools     # no capability host tools
 ```
+
+`--allow-network` / `--no-allow-network` require `--sandbox` and override the
+standalone run/REPL configuration; otherwise their existing `agentvm.network`
+setting applies. Serve defaults to no guest network and does not import that
+legacy configuration. For local HTTP apps, serve also offers opt-in
+`--allow-previews` with a separate-origin **Apps** viewer; see
+[VM app previews](docs/SERVE.md#local-vm-app-previews), including
+[plain-HTTP public hosting](docs/SERVE.md#app-previews-on-a-public-plain-http-deployment).
 
 ```json
 {

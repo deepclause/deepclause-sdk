@@ -1,6 +1,6 @@
 # DeepClause SDK Examples
 
-Every example runs **with no configuration**: if a provider key is in the
+The TypeScript examples run **with no configuration**: if a provider key is in the
 environment it uses the live model, otherwise it falls back to a scripted model.
 That keeps the examples runnable — and `npm run examples:smoke` meaningful — on a
 machine with no credentials.
@@ -22,6 +22,19 @@ export GOOGLE_GENERATIVE_AI_API_KEY="..."  # gemini-2.0-flash
 ```
 
 `npm run examples:smoke` runs every example in this directory offline.
+
+## Stateful Work agent — `hooked-agent.dml`
+
+```bash
+deepclause serve sdk-examples/hooked-agent.dml
+```
+
+This Work shell uses `on_start`/`on_message` hooks, persistent explicit state,
+model-facing `system/1`/`user/1` memory, and direct math replies without an outer
+assistant call. Other requests continue through the normal assistant. It requires
+configured runtime models: replace the example's `deepseek:deepseek-flash` model
+or remove its `with_model/2` wrapper to use your session default. DML Work harnesses
+do not use the TypeScript examples' offline fallback. See `docs/WORK_MODE.md`.
 
 ## The examples
 
@@ -210,6 +223,56 @@ serve(Name, Goal).                % spawn + register
 service_call(Name, Request, Reply).
 swarm(Worker, Items, Results, 4). % fan out, collect in input order
 ```
+
+## Background subagents in a Work conversation
+
+`subagent-inbox.dml` is a generic coordinator. Run from the SDK checkout:
+
+```bash
+deepclause serve sdk-examples/subagent-inbox.dml
+```
+
+Ask, for example: “Have one subagent draft a release checklist and another compare
+two testing strategies.” The assistant uses a typed LaunchSubagent tool, returns
+immediately and reports results as background messages. The server keeps working
+when the browser closes. Workers use the selected model, have no host/browsing
+tools and have a two-minute bound; they cannot claim external verification.
+
+The example combines explicit agent_self/agent_post delegation, independent task
+memory, persistent hook state and a tool-free result path that cannot spawn a
+feedback loop. It requires Work contract 3. Queue/turn limits and pause/resume
+apply. Restoring a conversation does not restart workers or replay interrupted
+messages. See `docs/WORK_AGENT_INBOX.md` for the SDK/host contract.
+
+## Evidence-led multi-agent research — `deep-research.dml`
+
+```bash
+deepclause serve sdk-examples/deep-research.dml
+```
+
+From the checkout root, with native Python 3 run **via bash only**. Just ask:
+
+> Research how grid-scale batteries affect electrical reliability. Compare the
+> evidence, limitations and counterarguments.
+
+The planner selects concrete queries and suitable providers from DuckDuckGo,
+Bing RSS, Crossref, Europe PMC, GitHub repository search and Hacker News/Algolia.
+Three workers execute search batches in parallel (up to nine initial searches),
+then a skeptic may request at most two new searches in one follow-up. Synthesis
+and citation review produce a report with actual search provenance and failures.
+No source files or mode selection are needed. Public web-search endpoints are
+best-effort; challenges and rate limits are reported without bypass attempts.
+
+Evidence consists of search snippets, API abstracts and metadata, not automatically
+retrieved full documents. The helper rejects invented source IDs and quotes; only
+reviewed claims enter the report. Use ResearchStatus, ReadResearchReport or
+CancelResearch with the returned run ID. Artifacts remain under
+`.pi/deepclause/research/`; browser closure is safe while serve runs. Interrupted
+processes and searches are never automatically restarted.
+
+See [DEEP_RESEARCH_EXAMPLE.md](../docs/DEEP_RESEARCH_EXAMPLE.md) for providers,
+bounds, provenance and failure semantics. No additional runtime primitives,
+API keys or Python tool registration are required.
 
 ## Tips
 

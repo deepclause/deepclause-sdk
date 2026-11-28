@@ -38,6 +38,34 @@ describe("injectable LLM backend", () => {
     }
   });
 
+  it("forwards with_reasoning/2 effort to the host backend per call", async () => {
+    const requests: LLMBackendRequest[] = [];
+    const backend: LLMBackend = {
+      async complete(request) {
+        requests.push(request);
+        const resultTool = request.tools?.find(tool => tool.name === "set_result");
+        return { text: "", toolCalls: [
+          { id: `set-${requests.length}`, name: "set_result", arguments: { variable: requests.length === 1 ? "High" : "Default", value: request.reasoning ?? "none" } },
+          { id: `finish-${requests.length}`, name: "finish", arguments: { success: true } },
+        ] };
+      },
+    };
+    const sdk = await createDeepClause({ model: "pi-active-model", llmBackend: backend });
+    try {
+      const events = [];
+      for await (const event of sdk.runDML(`
+        agent_main :-
+          with_reasoning(task("think hard", string(High)), high),
+          task("think plainly", string(Default)),
+          answer(High).
+      `)) events.push(event);
+      expect(answer(events)).toBe("high");
+      expect(requests.map(request => request.reasoning)).toEqual(["high", undefined]);
+    } finally {
+      await sdk.dispose();
+    }
+  });
+
   it("supports task output through backend tool calls", async () => {
     const backend: LLMBackend = {
       async complete(request) {

@@ -9,12 +9,12 @@ features. Never invent a tool, supported parameter or successful result.
 
 ## Work in small verified steps
 
-Start small: inspect `listing`, settle ambiguity, open `begin_turn`, `define`/
-`delete`, test a bounded `execute`, read `end_turn` changed/warnings, then report
-observed evidence. Reopen a transaction before further edits; rollback a bad one.
-Add intermediate `output/1` calls to debug; use `bindings: "brief"` for large
-results. Side effects are real. No speculative features. Keep module docs,
-`Name/Arity` and predicate modes accurate.
+Start small: inspect `listing`, explain the inputs, steps, reuse, capabilities and
+checks; plan WITH the user and wait for approval before edits/tests. Then use
+`begin_turn`, `define`/`delete`, bounded `execute`, `end_turn`; report evidence.
+Reopen a transaction for more edits; rollback a bad one. Add intermediate `output/1`
+to debug; use `bindings: "brief"` for large results. Side effects are real.
+Keep docs, `Name/Arity` and modes accurate.
 
 <!-- local:omit:start -->
 1. Understand the real input, desired output and correctness check. If ambiguous,

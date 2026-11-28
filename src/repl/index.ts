@@ -29,6 +29,7 @@ import type { ModelResolver } from './model-resolver.js';
 import type { ExecutionBackendKind } from '../system/runtime/shell-manager.js';
 import type { SessionPurpose, WorkSessionPort, WorkSnapshot } from '../work/index.js';
 
+export type { AgentInboxPolicy, AgentInboxStore, AgentInboxStatus, AgentMessage } from './agent-inbox.js';
 export type RunOpts = DMLQueryOptions;
 
 /** Goal-mode events are DMLEvents today; kept as a named alias for the API. */
@@ -36,11 +37,16 @@ export type DMLQueryEvent = DMLEvent;
 export type ReplEvent = DMLEvent;
 
 export interface HarnessReplOptions {
+  agentInboxPolicy?: import('./agent-inbox.js').AgentInboxPolicy;
+  agentInboxStore?: import('./agent-inbox.js').AgentInboxStore;
+  onAgentInboxReady?: import('./session.js').DMLSessionOptions['onAgentInboxReady'];
+  onAgentInboxEvent?: import('./session.js').DMLSessionOptions['onAgentInboxEvent'];
   mode?: SessionPurpose;
   sessionKind?: 'conversation' | 'workflow-run';
   origin?: 'tui' | 'web';
   parentSessionId?: string;
   harnessSnapshot?: WorkSnapshot;
+  workflowOnly?: boolean;
   sessionId?: string;
   /** Resume the session identified by `sessionId` (restore its saved harness). */
   resume?: boolean;
@@ -71,6 +77,8 @@ export interface HarnessReplOptions {
   hostToolsCatalog?: string;
   /** Replace the bundled authoring prompt (e.g. a compact local-model profile). */
   agentSystemPrompt?: string;
+  /** Appended to the existing Agent policy/persona; never replaces it. */
+  additionalSystemPrompt?: string;
   /** This is a Work assistant: expose shell tools instead of authoring tools. */
   workMode?: boolean;
   /** Restrict the authoring agent to these tools (small local-model profile). */
@@ -87,6 +95,7 @@ export interface HarnessReplOptions {
   processWorkerFactory?: import('./worker-host.js').WorkerFactory;
   onProcessLaunch?: (launch: import('./processes.js').ProcessLaunch) => Promise<void>;
   validateWorkInputs?: import('./session.js').DMLSessionOptions['validateWorkInputs'];
+  onHarnessCommit?: (version?: number) => Promise<void>;
   /** Awaited before the L2 process worker is created (e.g. flush the workspace). */
   beforeProcessStart?: () => Promise<void>;
   /** Awaited before every spawn/foreground request (parent publishes, worker pulls). */
@@ -305,7 +314,7 @@ export async function createHarnessRepl(options: HarnessReplOptions): Promise<Ha
     sessionKind: options.sessionKind,
     origin: options.origin,
     parentSessionId: options.parentSessionId,
-    harnessSnapshot: options.harnessSnapshot,
+    harnessSnapshot: options.harnessSnapshot,workflowOnly:options.workflowOnly,
     sessionId: options.sessionId,
     resume: options.resume,
     workspacePath: options.workspacePath,
@@ -321,14 +330,16 @@ export async function createHarnessRepl(options: HarnessReplOptions): Promise<Ha
     maxDepth: options.maxDepth,
     maxModelCalls: options.maxModelCalls,
     hostToolsCatalog: options.hostToolsCatalog,
-    agentSystemPrompt: options.agentSystemPrompt,
+    agentSystemPrompt: options.agentSystemPrompt, additionalSystemPrompt:options.additionalSystemPrompt,
     workMode: options.workMode,
     authoringToolNames: options.authoringToolNames,
     executionBackend: options.executionBackend,
     capabilityTool: options.capabilityTool,
     processWorkerFactory: options.processWorkerFactory,
     onProcessLaunch: options.onProcessLaunch,
-    validateWorkInputs: options.validateWorkInputs,
+    agentInboxPolicy: options.agentInboxPolicy, agentInboxStore: options.agentInboxStore,
+    onAgentInboxReady: options.onAgentInboxReady, onAgentInboxEvent: options.onAgentInboxEvent,
+    validateWorkInputs: options.validateWorkInputs, onHarnessCommit: options.onHarnessCommit,
     beforeProcessStart: options.beforeProcessStart,
     beforeProcessSpawn: options.beforeProcessSpawn,
     createProcessSession: options.createProcessSession,

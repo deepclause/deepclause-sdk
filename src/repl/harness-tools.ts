@@ -190,7 +190,7 @@ const stringProp = (description: string): { type: string; description: string } 
 
 function usageLine(entry: ShellWorkflow): string {
   const args = [
-    ...entry.inputs.map((arg) => `${arg.name}: ${arg.type}`),
+    ...entry.inputs.map((arg) => `${arg.name}: ${arg.type}${arg.default === undefined ? '' : ` = ${JSON.stringify(arg.default)} (optional)`}${arg.description ? ` — ${arg.description}` : ''}`),
     ...entry.outputs.map((arg) => `-> ${arg.name}: ${arg.type}`),
   ];
   return `${entry.goal}(${args.join(', ')})`;
@@ -200,7 +200,13 @@ function usageLine(entry: ShellWorkflow): string {
  * Tools for a Work agent. The model sees declared harness capabilities and
  * workflows, never raw DML or the authoring/execute tools.
  */
-export function createWorkAgentTools(controller: HarnessToolController, hostTools?: ReadonlyMap<string, ToolDefinition>, hostPolicy: ToolPolicy | null = null): Map<string, ToolDefinition> {
+export interface HostWorkflowCatalog {
+  entries: ShellWorkflow[];
+  disabledLocal?:string[];
+  run(name: string, inputs: Record<string, unknown>, signal?: AbortSignal): Promise<import('../work/index.js').WorkResult>;
+}
+
+export function createWorkAgentTools(controller: HarnessToolController, hostTools?: ReadonlyMap<string, ToolDefinition>, hostPolicy: ToolPolicy | null = null, catalog?: HostWorkflowCatalog): Map<string, ToolDefinition> {
   const shell = controller.shell();
   const tools = new Map<string, ToolDefinition>();
   if (!shell) return tools;
@@ -232,9 +238,18 @@ export function createWorkAgentTools(controller: HarnessToolController, hostTool
     });
   }
 
-  if (shell.workflows.length > 0) {
-    const names = shell.workflows.map((workflow) => workflow.name);
-    const descriptions = shell.workflows.map((workflow) => `- ${workflow.name}: ${usageLine(workflow)}`).join('\n');
+  // Read-only presentation capability, registered explicitly by the embedding host.
+  const download = hostTools?.get('download_file');
+  if (download && !tools.has('download_file') && checkToolPolicy('download_file',hostPolicy).allowed) tools.set('download_file',{
+    ...download,execute:async(args,context)=>{const policy=checkToolPolicy('download_file',hostPolicy);if(!policy.allowed)throw new Error(policy.reason);return download.execute(args,context);},
+  });
+  const local=shell.workflows.filter(entry=>!catalog?.disabledLocal?.includes(entry.name));
+  // The host catalog can also pin a bundled local entry. Prefer that contract,
+  // but expose each name only once (JSON Schema enums must have unique values).
+  const workflows = [...new Map([...local, ...(catalog?.entries ?? [])].map(entry=>[entry.name,entry])).values()];
+  if (workflows.length > 0) {
+    const names = workflows.map((workflow) => workflow.name);
+    const descriptions = workflows.map((workflow) => `- ${workflow.name}: ${usageLine(workflow)}${workflow.description ? ` — ${workflow.description}` : ''}`).join('\n');
     tools.set('run_workflow', {
       description: `Run a recurring harness workflow with its input values and return its outputs.\n${descriptions}`,
       parameters: {
@@ -250,7 +265,9 @@ export function createWorkAgentTools(controller: HarnessToolController, hostTool
       },
       execute: async (args, context) => {
         const name = String(args.name ?? '');
-        const workflow = shell.workflows.find((entry) => entry.name === name);
+        const external = catalog?.entries.find(entry => entry.name === name);
+        if (external) return catalog!.run(name, (args.inputs && typeof args.inputs === 'object' ? args.inputs : {}) as Record<string, unknown>, context?.signal);
+        const workflow = local.find((entry) => entry.name === name);
         if (!workflow) return { ok: false, status: 'failed', outputs: {}, output: '', elapsedMs: 0, error: `unknown workflow: ${name}` };
         const values = (args.inputs && typeof args.inputs === 'object' ? args.inputs : {}) as Record<string, unknown>;
         return executeWorkEntry(workflow, values,
@@ -466,11 +483,11 @@ export function createHarnessTools(controller: HarnessToolController): Map<strin
   });
 
   tools.set('reference', {
-    description: 'Read one focused DML contract before using an unfamiliar feature or after a contract error. With no section, returns an index; section ids select copyable bounded pages. Follow returned offset when More: yes. Topics: index, basics, language, tasks, shell, python, processes, media, forms, authoring, debugging, patterns, examples, snippets, tools (CURRENT host catalog and schemas).',
+    description: 'Read one focused DML contract before using an unfamiliar feature or after a contract error. With no section, returns an index; section ids select copyable bounded pages. Follow returned offset when More: yes. Topics: index, basics, language, tasks, shell, python, processes, media, forms, authoring, debugging, patterns, examples, snippets, tools (CURRENT scoped capability catalog and schemas), workflows (CURRENT reusable workflow contracts/pins).',
     parameters: {
       type: 'object',
       properties: {
-        topic: stringProp('index | basics | language | tasks | shell | python | processes | media | forms | authoring | debugging | patterns | examples | snippets | tools'),
+        topic: stringProp('index | basics | language | tasks | shell | python | processes | media | forms | authoring | debugging | patterns | examples | snippets | tools | workflows'),
         section: stringProp('Exact section id from the topic index; do not invent ids.'),
         query: stringProp('Optional words to search within this topic instead of reading every section.'),
         offset: { type: 'integer', description: 'Block offset returned by a previous page. Omit for the first page.' },

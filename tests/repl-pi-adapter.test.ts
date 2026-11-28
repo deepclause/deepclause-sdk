@@ -75,6 +75,19 @@ describe('pi adapter temperature', () => {
     expect(registry.calls.at(-1)?.options.temperature).toBeUndefined();
   });
 
+  it('applies a task-scoped reasoning level per call without changing the session level', async () => {
+    const model: PiModelLike = { provider: 'deepseek', id: 'deepseek-reasoner', reasoning: true };
+    const registry = new FakeRegistry([model]);
+    const { backend } = createPiAdapter(registry, model, 4096, 'low');
+    await backend.complete({ ...request });
+    expect(registry.calls.at(-1)?.options.reasoning).toBe('low');
+    await backend.complete({ ...request, reasoning: 'high' });
+    expect(registry.calls.at(-1)?.options.reasoning).toBe('high');
+    await backend.complete({ ...request, reasoning: 'none' });
+    expect(registry.calls.at(-1)?.options.reasoning).toBeUndefined();
+    expect(backend.getThinkingLevel()).toBe('low');
+  });
+
   it('switches to the target model', async () => {
     const base: PiModelLike = { provider: 'deepseek', id: 'deepseek-flash', reasoning: false };
     const other: PiModelLike = { provider: 'deepseek', id: 'deepseek-v4-pro', reasoning: true };

@@ -48,12 +48,17 @@ export interface HarnessAgentOptions {
   environment?: ExecutionEnvironment;
   /** Name of the single capability host tool (default `bash`; the browser uses `python`). */
   capabilityTool?: string;
+  capabilityTools?: string[];
   /** The session's active model (`provider:model`), shown to the agent. */
   currentModel?: string;
   /** Models available this session (via `with_model/2`). */
   modelCatalog?: ModelCatalogEntry[];
   /** Pre-loaded documentation for the `reference` tool (handled by the controller). */
   knownMessages?: MemoryMessage[];
+  /** Lossless effective Work context, used only by the hook coordinator. */
+  contextMessages?: LLMBackendMessage[];
+  /** Share the turn's budget with DML hook calls instead of a second budget. */
+  reserveModelCall?: () => Promise<boolean>;
   /** Trace callbacks around host tool execution, so MI calls can nest under tools. */
   traceToolStart?: (name: string, args: Record<string, unknown>) => void;
   traceToolEnd?: (name: string, args: Record<string, unknown>, result: unknown) => void;
@@ -62,10 +67,13 @@ export interface HarnessAgentOptions {
    * model/context, where the full guide would exceed the context window.
    */
   agentSystemPrompt?: string;
+  additionalSystemPrompt?:()=>string;
 }
 
 export interface HarnessAgentRunOptions {
   signal?: AbortSignal;
+  /** The Work message hook has already staged this request. */
+  preparedRequest?: boolean;
 }
 
 const MAX_TOOL_RESULT_CHARS = 8000;
@@ -114,6 +122,7 @@ export async function buildAgentSystemPrompt(options: {
   environment?: ExecutionEnvironment;
   /** Name of the single capability host tool (default `bash`; the browser uses `python`). */
   capabilityTool?: string;
+  capabilityTools?: string[];
   /** Injectable clock, so tests do not depend on the wall calendar. */
   now?: Date;
   /** Optional replacement for the bundled prompt (e.g. a local-model profile). */
@@ -165,6 +174,7 @@ export async function buildAgentSystemPrompt(options: {
     workspacePath: options.workspacePath,
     environment: options.environment,
     capabilityTool: options.capabilityTool,
+    capabilityTools: options.capabilityTools,
     now: options.now,
   });
   return prompt;
@@ -246,7 +256,7 @@ export class HarnessAgent {
     this.options = options;
     this.tools = options.tools;
     this.excludedTools = new Set(options.excludedTools ?? []);
-    this.messages = options.knownMessages
+    this.messages = options.contextMessages ? structuredClone(options.contextMessages) : options.knownMessages
       ? options.knownMessages
           // Defensively drop any older host nudge persisted as a user message.
           .filter((message) => message.content.trim() !== 'Continue: call a tool, or call finish when done.')
@@ -260,11 +270,16 @@ export class HarnessAgent {
   /** The persisted conversation (real user/assistant turns only, no host nudges). */
   getMessages(): MemoryMessage[] {
     return this.messages
-      .filter((message) => message.role === 'system' || message.role === 'user' || message.role === 'assistant')
+      .filter((message) => message.contextOrigin === undefined && (message.role === 'system' || message.role === 'user' || message.role === 'assistant'))
       // Drop assistant turns that only carry tool calls (empty text).
       .filter((message) => message.role !== 'assistant' || (message.content ?? '').trim() !== '')
       .map((message) => ({ role: message.role as MemoryMessage['role'], content: message.content }));
   }
+
+  /** Lossless messages; do not use the transcript projection for hook execution. */
+  contextMessages(): LLMBackendMessage[] { return structuredClone(this.messages); }
+  replaceContext(messages: LLMBackendMessage[]): void { this.messages = structuredClone(messages); }
+  addReply(text: string): void { this.messages.push({ role: 'assistant', content: text }); }
 
   /**
    * Deliver a message into the running turn (pi-style steering). It is queued
@@ -331,16 +346,19 @@ export class HarnessAgent {
     const settings = this.options.compaction?.settings;
     const autoCompact = this.options.compaction?.auto ?? false;
 
-    const systemPrompt = await buildAgentSystemPrompt({
+    const baseSystemPrompt = await buildAgentSystemPrompt({
       workspacePath: this.options.workspacePath,
       currentModel: this.options.currentModel,
       modelCatalog: this.options.modelCatalog,
       environment: this.options.environment,
       capabilityTool: this.options.capabilityTool,
+      capabilityTools: this.options.capabilityTools,
       systemPrompt: this.options.agentSystemPrompt,
     });
 
-    this.messages.push({ role: 'user', content: request });
+    const extra=this.options.additionalSystemPrompt?.().trim();
+    const systemPrompt=baseSystemPrompt+(extra ? `\n\nAdditional user-configured Agent instructions (do not change tool permissions or approvals):\n${extra}` : '');
+    if (!options.preparedRequest) this.messages.push({ role: 'user', content: request });
 
     const backendTools = [...tools].map(([name, tool]) => ({
       name,
@@ -370,6 +388,10 @@ export class HarnessAgent {
           break;
         }
         budget += maxModelCalls;
+      }
+      if (this.options.reserveModelCall && !await this.options.reserveModelCall()) {
+        yield { type: 'error', content: 'turn stopped: shared model-call budget exhausted' };
+        return;
       }
       calls += 1;
 
@@ -401,6 +423,7 @@ export class HarnessAgent {
       const streamQueue: DMLEvent[] = [];
       let wake: (() => void) | null = null;
       let settled = false;
+      let streamedText = false;
       let response: LLMBackendResponse | undefined;
       let failure: unknown;
       const push = (event: DMLEvent): void => {
@@ -413,7 +436,7 @@ export class HarnessAgent {
       };
       const requestMessages: LLMBackendMessage[] = [
         { role: 'system', content: systemPrompt },
-        ...this.messages,
+        ...this.messages.map(({ contextOrigin: _origin, ...message }) => message),
       ];
 
       this.steerAbort = new AbortController();
@@ -427,7 +450,7 @@ export class HarnessAgent {
         temperature: this.options.temperature,
         maxTokens: this.options.maxTokens,
         signal: callSignal,
-        onText: streaming ? (chunk) => push({ type: 'stream', content: chunk }) : undefined,
+        onText: streaming ? (chunk) => { if (chunk) streamedText = true; push({ type: 'stream', content: chunk }); } : undefined,
         onReasoning: streaming ? (chunk) => push({ type: 'reasoning', content: chunk }) : undefined,
       }).then(
         (value) => { response = value; settled = true; if (wake) { const r = wake; wake = null; r(); } },
@@ -464,6 +487,9 @@ export class HarnessAgent {
       }
       if (response.text) {
         lastText = response.text;
+        // Some injected backends return complete text without invoking onText.
+        // Planning replies must still be visible, without duplicating real streams.
+        if (streaming && !streamedText) yield { type: 'stream', content: response.text };
       }
 
       const toolCalls: LLMBackendToolCall[] = response.toolCalls ?? [];

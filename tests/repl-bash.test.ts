@@ -30,14 +30,17 @@ afterEach(async () => {
 describe('capability toolset', () => {
   it('registers bash by default and advertises it in the catalog', async () => {
     toolset = await createReplToolset({ workspacePath: workspace });
-    expect([...toolset.tools.keys()]).toEqual(['bash']);
+    // `dc_timezone` is internal clock support (not a capability tool, not in the catalog).
+    expect([...toolset.tools.keys()]).toEqual(['dc_timezone', 'bash']);
+    expect(toolset.tools.get('dc_timezone')?.internal).toBe(true);
     expect(toolset.catalog).toContain('bash');
+    expect(toolset.catalog).not.toContain('dc_timezone');
     expect(toolset.catalog).toContain('file I/O');
   });
 
   it('registers no capability tools with --no-tools', async () => {
     toolset = await createReplToolset({ workspacePath: workspace, toolNames: null });
-    expect(toolset.tools.size).toBe(0);
+    expect([...toolset.tools.keys()]).toEqual(['dc_timezone']);
     expect(toolset.catalog).toContain('No capability host tools');
   });
 

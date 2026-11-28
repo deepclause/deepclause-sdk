@@ -37,6 +37,98 @@ async function until<T>(read: () => Promise<T>, predicate: (value: T) => boolean
   throw new Error('Timed out waiting for state');
 }
 describe('serve conversation and workflow session semantics', () => {
+  it('dispatches process messages and publishes replies without any browser or SSE connection', async () => {
+    const program=`message(C,S,S,D) :- get_dict(source,C,Source),(Source==user -> agent_self(Main),spawn(report(Main,"first"),_),spawn(report(Main,"second"),_),D=reply("started");get_dict(message,C,T),D=reply(T)).
+report(Main,T) :- sleep(100),agent_post(Main,message{text:T,data:_{kind:report}},_).
+shell(_{kind:agent,system:"Coordinator",host_tools:[],tools:[],workflows:[],inbox:_{sources:[process]},hooks:_{on_message:"message"}}).`;
+    const {request,id}=await start({tools:[]},program);
+    expect((await request(`sessions/${id}/operations`,{kind:'chat',text:'run workers'})).status).toBe(202);
+    await until(()=>request(`sessions/${id}`),r=>r.value.backgroundMessages===2&&!r.value.operation);
+    const history=(await request(`events/history?sessionId=${id}`)).value.events;
+    expect(history.filter((e:any)=>e.kind==='operation_started'&&e.payload.kind==='chat')).toHaveLength(1);
+    expect(history.filter((e:any)=>e.kind==='operation_started'&&e.payload.kind==='inbox')).toHaveLength(2);
+    expect(history.filter((e:any)=>e.kind==='runtime'&&e.payload.type==='agent_message')).toHaveLength(2);
+    expect(history.filter((e:any)=>e.kind==='runtime'&&e.payload.type==='answer').map((e:any)=>e.payload.content).sort()).toEqual(['first','second','started']);
+  },60000);
+
+  it('holds a paused accepted message across server restart until explicit resume', async () => {
+    const program=`message(C,S,S,D) :- get_dict(source,C,Source),(Source==user -> agent_self(Main),spawn(report(Main),_),D=reply("started");get_dict(message,C,T),D=reply(T)).
+report(Main) :- sleep(800),agent_post(Main,message{text:"persisted report"},_).
+shell(_{kind:agent,system:"Coordinator",host_tools:[],tools:[],workflows:[],inbox:_{sources:[process]},hooks:_{on_message:"message"}}).`;
+    const first=await start({tools:[]},program);
+    await first.request(`sessions/${first.id}/operations`,{kind:'chat',text:'start'});
+    await until(()=>first.request(`sessions/${first.id}`),r=>!r.value.operation);
+    expect((await first.request(`sessions/${first.id}/inbox`,{action:'pause'})).status).toBe(200);
+    await until(()=>first.request(`sessions/${first.id}`),r=>r.value.inbox?.pending===1);
+    expect((await first.request(`sessions/${first.id}`)).value.backgroundMessages??0).toBe(0);
+    await first.server.close();
+    const second=await start({tools:[]},program,first.root);
+    await second.request(`sessions/${first.id}/continue`,{});
+    await new Promise(r=>setTimeout(r,200));
+    expect((await second.request(`sessions/${first.id}`)).value.backgroundMessages??0).toBe(0);
+    expect((await second.request(`sessions/${first.id}/inbox`,{action:'resume'})).status).toBe(200);
+    await until(()=>second.request(`sessions/${first.id}`),r=>r.value.backgroundMessages===1&&!r.value.operation);
+    const history=(await second.request(`events/history?sessionId=${first.id}`)).value.events;
+    expect(history.filter((e:any)=>e.kind==='runtime'&&e.payload.type==='answer'&&e.payload.content==='persisted report')).toHaveLength(1);
+  },90000);
+
+  it('runs the shipped generic subagent harness through its actual typed launch tool', async () => {
+    const program=await fs.readFile(new URL('../sdk-examples/subagent-inbox.dml',import.meta.url),'utf8');
+    let launches=0, childCalls=0, summaries=0;
+    const backend:LLMBackend={complete:async request=>{
+      if(naming(request)) return {text:'Background report'};
+      const setter=request.tools?.find(tool=>tool.name==='set_result');
+      if(setter) {
+        const summary=request.messages.some(m=>m.content.includes('background subagent returned'));
+        if(summary) summaries++;else childCalls++;
+        const variable=(setter.parameters as any).properties.variable.enum[0];
+        return {text:'',toolCalls:[{id:'result',name:'set_result',arguments:{variable,value:summary?'Summary of completed task':'Concrete child result'}},{id:'done',name:'finish',arguments:{success:true}}]};
+      }
+      if(request.messages.some(m=>m.role==='tool'&&m.toolName==='LaunchSubagent')) return {text:'The requested worker is running.'};
+      launches++;return {text:'',toolCalls:[{id:'launch',name:'LaunchSubagent',arguments:{task:'Draft a concise release checklist'}}]};
+    }};
+    const {request,id}=await start({tools:[],backend},program);
+    await request(`sessions/${id}/operations`,{kind:'chat',text:'Ask a subagent to draft a release checklist'});
+    await until(()=>request(`sessions/${id}`),r=>r.value.backgroundMessages===1&&!r.value.operation);
+    expect({launches,childCalls,summaries}).toEqual({launches:1,childCalls:1,summaries:1});
+    const history=(await request(`events/history?sessionId=${id}`)).value.events;
+    expect(history.some((e:any)=>e.kind==='runtime'&&e.payload.type==='answer'&&e.payload.content?.includes('Summary of completed task'))).toBe(true);
+  },90000);
+  it('runs DML message hooks, retains run_workflow, and restores hook state on send-to-reopen', async () => {
+    const chats: LLMBackendRequest[] = [];
+    const backend: LLMBackend = { complete: async request => {
+      if (naming(request)) return { text: 'Hooked conversation' };
+      chats.push(request); return { text: 'Normal assistant reply' };
+    } };
+    const program = `initialize(_,_,state{turns:0},continue) :- system("Initialized hook context").
+message(C,S0,state{turns:N},D) :- get_dict(turns,S0,Old),N is Old+1,get_dict(message,C,Text),
+ (Text=="direct" -> format(string(Reply),"Direct turn ~d",[N]),D=reply(Reply);user("Hook counter {N}"),D=continue).
+${source.replace('host_tools:[]','hooks:_{on_start:"initialize",on_message:"message"},host_tools:[]')}`;
+    const first = await start({ backend, tools: [] }, program);
+    expect(chats).toHaveLength(0);
+    await first.request(`sessions/${first.id}/operations`, { kind: 'chat', text: 'direct' });
+    await until(() => first.request(`sessions/${first.id}`), result => !result.value.operation);
+    const history = (await first.request(`events/history?sessionId=${first.id}`)).value.events;
+    expect(history.some((event: any) => event.kind === 'runtime' && event.payload.type === 'answer' && event.payload.content === 'Direct turn 1')).toBe(true);
+    expect(chats).toHaveLength(0);
+    await first.request(`sessions/${first.id}/operations`, { kind: 'chat', text: 'normal' });
+    await until(() => first.request(`sessions/${first.id}`), result => !result.value.operation);
+    expect(chats).toHaveLength(1);
+    expect(chats[0].messages.some(message => message.content === 'Hook counter 2')).toBe(true);
+    expect(chats[0].tools?.some(tool => tool.name === 'run_workflow')).toBe(true);
+    const started = await first.request('workflows/Uppercase/runs', { inputs: { Text: 'hooks' } });
+    const workflow = await until(() => first.request(`sessions/${started.value.sessionId}`), result => !result.value.operation);
+    expect(workflow.value.workflow.result.outputs).toEqual({ Upper: 'HOOKS' });
+    const id = first.id; await first.server.close();
+    const second = await start({ backend, tools: [] }, program, first.root);
+    expect((await second.request(`sessions/${id}`)).value.state).toBe('closed');
+    await second.request(`sessions/${id}/operations`, { kind: 'chat', text: 'direct' });
+    await until(() => second.request(`sessions/${id}`), result => !result.value.operation);
+    const resumed = (await second.request(`events/history?sessionId=${id}`)).value.events;
+    expect(resumed.some((event: any) => event.kind === 'runtime' && event.payload.type === 'answer' && event.payload.content === 'Direct turn 3')).toBe(true);
+    expect(chats).toHaveLength(1);
+  }, 90000);
+
   it('creates named independent workflow runs without changing the selected agent or calling the model', async () => {
     let calls = 0;
     const { request, id } = await start({ backend: { complete: async () => { calls++; return { text: 'unused' }; } } });
@@ -65,7 +157,7 @@ describe('serve conversation and workflow session semantics', () => {
   it('continues archived agent memory across server restart, reports stopped processes and accounts automatic titles', async () => {
     const chats: LLMBackendRequest[] = [];
     const backend: LLMBackend = { complete: async request => {
-      if (naming(request)) { expect(request.tools).toEqual([]); expect(request.maxTokens).toBe(64); return { text: 'Favorite color discussion', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; }
+      if (naming(request)) { expect(request.tools).toEqual([]); expect(request.maxTokens).toBe(160); return { text: 'Favorite color discussion', usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 } }; }
       chats.push(request); return { text: 'Your color is cerulean.', usage: { inputTokens: 2, outputTokens: 3, totalTokens: 5 } };
     } };
     const first = await start({ backend }); const id = first.id;
@@ -185,7 +277,7 @@ describe('serve conversation and workflow session semantics', () => {
     const docs = (await request('docs')).value;
     expect(docs.deployment).toMatchObject({ shellKind: 'workflow', model: 'test' });
     expect(JSON.stringify(docs)).not.toContain(server.token);
-    expect(docs.sections.some((section: any) => section.title === 'New agent conversation')).toBe(false);
+    expect(docs.sections.some((section: any) => section.title === 'New agent conversation')).toBe(true); // Explicit named result Agents, not blank automatic Agents.
     const workflow = docs.sections.find((section: any) => section.path === '/api/workflows/Uppercase/runs');
     expect(workflow.curl).toContain('"inputs":{"Text":"example"}'); expect(workflow.curl).toContain('$DC_SERVE_TOKEN');
     const spec = (await request('openapi.json')).value;
@@ -195,6 +287,8 @@ describe('serve conversation and workflow session semantics', () => {
     expect((await request('sessions')).value.sessions).toEqual([]); // Diagrams need no blank user session.
     const started = await request('workflows/Uppercase/runs', { inputs: { Text: 'workflow only' } }); expect(started.status).toBe(202);
     await until(() => request(`sessions/${started.value.sessionId}`), response => !response.value.operation);
+    const named=await request('sessions',{title:'Reviewer',additionalSystemPrompt:'Be concise.',allowMessages:true});expect(named.status).toBe(201);expect(named.value).toMatchObject({kind:'agent',template:'workflow-results',additionalSystemPrompt:'Be concise.'});expect(named.value.allowMessages).toBe(true);
+    expect(spec.paths['/api/agent-settings']).toBeUndefined();expect(spec.paths['/api/sessions/{id}'].patch.requestBody.content['application/json'].schema.properties.allowMessages).toBeDefined();expect(spec.paths['/api/sessions/{id}'].delete.parameters).toContainEqual({name:'purge',in:'query',required:false,schema:{type:'boolean'}});
   }, 50000);
 
   it('classifies legacy workflow-only history without pretending it is a resumable agent', async () => {

@@ -98,6 +98,11 @@ button:disabled { cursor: not-allowed; }
 .thinking-indicator { margin: 8px 0 18px; font-size: 12px; }
 #interactions { flex: none; overflow-y: auto; max-height: 45%; padding: 0 26px; }
 #interactions:empty { display: none; }
+.inbox-status { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 9px 0; margin: 0; background: var(--panel); }
+.inbox-status > span { overflow-wrap: anywhere; }
+.inbox-status > button { flex: none; }
+.message.background { padding: 12px 16px; border-left: 3px solid var(--accent); border-radius: 7px; background: var(--accent-soft); }
+.message.background .bubble { white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
 .human-form { max-width: 850px; margin: 8px auto 14px; padding: 18px; border: 1px solid rgba(10,122,140,.32); border-radius: 12px; background: var(--panel-2); box-shadow: var(--shadow-sm); }
 .human-form h3 { margin: 0; font-size: 14px; }
 .human-form p { color: var(--dim); font-size: 12px; }
@@ -156,6 +161,9 @@ dialog::backdrop { background: rgba(20,22,28,.35); backdrop-filter: blur(3px); }
 .modal-header h2 { font-size: 14px; letter-spacing: -.02em; }
 .modal-body { padding: 22px; gap: 12px; }
 .modal-body > form { width: 100%; }
+.app-port-form, .app-preview-row { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin: 12px 0; }
+.app-port-form input { width: 110px; }
+.app-preview-frame { width: 100%; height: 56dvh; min-height: 260px; border: 1px solid var(--border); border-radius: 8px; background: white; }
 .modal-body pre { font: 11px/1.8 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .modal-body > div > p { font-size: 12px; color: var(--dim); margin-top: 0; }
 .modal-error { padding: 10px 20px; background: rgba(192,57,43,.06); color: var(--red); margin: 0; font-size: 12px; flex: none; }

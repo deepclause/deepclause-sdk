@@ -39,6 +39,7 @@ export interface RunOptions {
   json?: boolean;
   color?: boolean;
   sandbox?: boolean;
+  allowNetwork?: boolean;
   trace?: string;
   dryRun?: boolean;
   model?: string;
@@ -78,6 +79,7 @@ export async function run(
   if (!file) {
     throw new Error('A DML file is required: deepclause run <file> [args...]');
   }
+  if (options.allowNetwork !== undefined && !options.sandbox) throw new Error('--allow-network requires --sandbox');
 
   const configRoot = path.resolve(options.configRoot ?? process.cwd());
   const config = await loadConfig(configRoot);
@@ -162,7 +164,7 @@ export async function run(
   const toolset = await createReplToolset({
     workspacePath,
     sandbox: options.sandbox,
-    network: config.agentvm?.network ?? false,
+    network: options.allowNetwork ?? config.agentvm?.network ?? false,
     hostConfig: config.shell,
     signal: options.signal,
     onEvent: (event) => {

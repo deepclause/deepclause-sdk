@@ -68,12 +68,15 @@ interface HostShellLaunchPlan {
 
 export interface ShellManager {
   readonly kind: 'host' | 'sandbox';
+  forwardPort?(guestPort: number, signal?: AbortSignal): Promise<number>;
+  removePortForward?(guestPort: number): void;
   exec(command: string, signal?: AbortSignal, observer?: ShellExecObserver, options?: ShellExecOptions): Promise<ShellExecResult>;
   dispose(): Promise<void>;
 }
 
 export interface CreateShellManagerOptions {
   workspacePath: string;
+  onSandboxReset?: () => void;
   sandbox?: boolean;
   network?: boolean;
   hostConfig?: HostShellConfig;
@@ -347,7 +350,7 @@ export class HostShellManager implements ShellManager {
 
 export function createShellManager(options: CreateShellManagerOptions): ShellManager {
   if (options.sandbox) {
-    return new AgentVMManager(options.workspacePath, options.network ?? false, options.hostConfig?.timeoutMs);
+    return new AgentVMManager(options.workspacePath, options.network ?? false, options.hostConfig?.timeoutMs, options.onSandboxReset);
   }
 
   return new HostShellManager(options.workspacePath, options.hostConfig);

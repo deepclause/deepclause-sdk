@@ -60,6 +60,12 @@ be an input or supplied with `system/1` inside that body. A process has its own
 memory snapshot. Attached media is harness memory, so a fresh `prompt/N` will
 not see an image attached for a task.
 
+Opt-in Work agent hooks are an explicit bridge between these stores: a hook's
+`system/1`, `user/1`, and memory-bearing task changes become effective Work model
+context on successful return. `prompt/N` and fresh-memory isolation still apply.
+This does not change ordinary workflow/authoring memory semantics. See `shell` for
+`on_start`/`on_message`, explicit state, decisions, limits, and restore behavior.
+
 ## Nested tools
 
 Host registration is NOT nested-agent exposure. `exec(python(...), R)` calls a
@@ -107,6 +113,7 @@ returns a number; `holds/2` succeeds for yes. `judge(State, Specs)` batches
 questions such as `choose(Question, Options)-Choice` in one request.
 Judgments do not see task memory or images. Supply observed evidence as State;
 `unknown` is not no, and neither is a failed goal.
-`with_model(Spec, Goal)` changes task/prompt/llm model selection, not judgment
-backend selection; use only model ids available in this session. Read the exact
-scopes and backend capabilities in the language reference before relying on them.
+`with_model(Spec, Goal)` changes task/prompt/llm and LLM-judge model selection,
+not judgment backend selection; fixed-model judges such as Jev keep their own
+model. Use only model ids available in this session. Read the exact scopes and
+backend capabilities in the language reference before relying on them.

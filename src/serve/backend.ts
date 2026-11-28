@@ -1,6 +1,15 @@
 import { streamText, jsonSchema, type ModelMessage } from 'ai';
 import { createModelProvider } from '../prolog/bridge.js';
 import type { LLMBackend, LLMBackendResponse, LLMBackendMessage } from '../types.js';
+import { buildReasoningProviderOptions, type ReasoningType } from '../system/config/model-database.js';
+
+export interface ServeEnvBackendOptions {
+  /** How this model takes reasoning, from the bundled model database. */
+  reasoningType?: ReasoningType;
+  reasoningBudgetMap?: Record<string, number>;
+  /** Startup `--thinking` level, used when a call sets no task-scoped effort. */
+  thinkingLevel?: string;
+}
 
 function messagesOf(messages: LLMBackendMessage[]): ModelMessage[] {
   return messages.map(message => {
@@ -18,14 +27,22 @@ function messagesOf(messages: LLMBackendMessage[]): ModelMessage[] {
 }
 
 /** SDK provider/environment backend, without changing provider environment vars. */
-export function createServeEnvBackend(provider: string, model: string): LLMBackend {
+export function createServeEnvBackend(provider: string, model: string, options: ServeEnvBackendOptions = {}): LLMBackend {
   return { async complete(request): Promise<LLMBackendResponse> {
     if (request.signal?.aborted) throw new Error('Cancelled');
     const target = request.target;
+    // `with_reasoning/2` (or a `#level` model scope) applies per call; the
+    // startup --thinking level is the default. Models whose catalog entry has
+    // no reasoning type simply ignore the request instead of erroring.
+    const level = request.reasoning ?? options.thinkingLevel;
+    const providerOptions = level && !['none', 'off'].includes(level) && options.reasoningType && options.reasoningType !== 'none'
+      ? buildReasoningProviderOptions(level, options.reasoningType, options.reasoningBudgetMap)
+      : undefined;
     const result = streamText({
       model: createModelProvider(target?.provider ?? provider, target?.id ?? model),
       messages: messagesOf(request.messages), temperature: request.temperature,
       maxOutputTokens: request.maxTokens, abortSignal: request.signal,
+      ...(providerOptions && Object.keys(providerOptions).length ? { providerOptions: providerOptions as never } : {}),
       tools: request.tools?.length ? Object.fromEntries(request.tools.map(tool => [tool.name, { description: tool.description, inputSchema: jsonSchema(tool.parameters) }])) : undefined,
     });
     let text = '';

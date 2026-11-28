@@ -6,6 +6,13 @@ DeepClause web project's warm-grey/teal theme, logo, Work navigation and fonts;
 it adds responsive navigation/process drawers and safe Markdown/code rendering. It never exposes Develop,
 arbitrary goals, compilation, or a remote file editor.
 
+Agent shells can declare DML `on_start`/`on_message` hooks with persistent explicit
+state and editable model-facing memory. Direct hook replies bypass the outer
+assistant; `continue` retains the normal assistant and its declared `run_workflow`
+tool. Manual workflow runs do not invoke agent hooks. See
+[`WORK_MODE.md`](WORK_MODE.md#stateful-dml-agent-hooks) and
+[`../sdk-examples/hooked-agent.dml`](../sdk-examples/hooked-agent.dml).
+
 ## Quick start
 
 Build from source once (`npm run build`), then:
@@ -32,10 +39,36 @@ deepclause serve writing.dml --model anthropic/claude-sonnet-4-20250514
 deepclause serve writing.dml --backend env --model openai:gpt-4o-mini
 ```
 
-Startup prints `Model: provider/model`; `/api/harness` and the UI footer expose
-that selection. Restart with a different `--model` to change the deployment's
-base model. Explicitly continued conversations use the current server model and
-current tool policy, not saved credentials or a stale model setting.
+### Model and reasoning settings
+
+Three layers can set the model, and two can set reasoning. They compose in this
+order, narrowest last:
+
+1. **Deployment (startup).** `--backend pi|env` and `--model`:
+   - pi: `--model provider/model` (for example `deepseek/deepseek-flash`);
+   - env: `--model provider:model` with credentials already in the environment.
+   `--thinking off|minimal|low|medium|high|xhigh|max` sets the default reasoning
+   level for the deployment. On pi it is validated against the chosen model and
+   dropped with a warning when unsupported; on `--backend env` it maps through
+   the bundled model database (effort, token budget or thinking config) and is
+   ignored with a warning when the model declares no reasoning support.
+2. **DML scope (`with_model/2`)** — `with_model("provider:model", Goal)`
+   switches one goal, including `#level` (`with_model("deepseek/deepseek-reasoner#high", Goal)`).
+   `provider/model` and `provider:model` are both accepted; the provider must
+   exist and have credentials. The scope applies to `task/N`, `prompt/N`,
+   `sample_token/N` and LLM-backed judgments.
+3. **DML scope (`with_reasoning/2`)** — `with_reasoning(Goal, Effort)` sets
+   `none|low|medium|high` for one goal. It now reaches both backends: pi maps it
+   onto the model's thinking level for those calls only, and the env backend
+   translates it into provider options. `none` disables thinking for the scope.
+
+There is deliberately no server-wide live model switch: restart `serve` with a
+different `--model`/`--thinking` for a new deployment default. Changing a saved
+Agent's model or a published workflow's model is not a separate permission; the
+server always uses its current model plus the DML scopes above. Startup prints
+`Model: provider/model`; `/api/harness` and the UI footer expose that selection.
+Explicitly continued conversations use the current server model and current tool
+policy, not saved credentials or a stale model setting.
 
 A minimal example:
 
@@ -113,27 +146,42 @@ permissions. A missing state-local `.gitignore` is seeded to ignore runtime data
 Each runtime has a distinct SDK history root, avoiding shared history/HEAD writers.
 The main server is the sole event-journal/process-registry writer.
 
-Startup captures a pinned deployment snapshot. Every new session starts from that
-snapshot, not from another conversation's mutated facts. Source edits do not
-change the deployment; restart serve to deploy them. Linked-script changes are
-rejected by SDK checks rather than silently combined with old source.
+Startup captures a pinned **base deployment** snapshot. Fresh Work Agents start
+from that snapshot, not another conversation's mutated facts. Editing its source
+files does not change the base deployment. Separately, **Create workflow** opens a
+Develop Agent: successful REPL commits atomically activate versioned workflows
+without restarting serve. Running jobs and schedules retain their selected code
+and asset revisions. Work Agents refresh only their external workflow catalog
+between turns. See [Live workflows, schedules and files](SERVE_WORKFLOWS.md).
 
 ## Sessions and processes
 
-The sidebar separates **Agent conversations**, declared **Workflows**, and
-**Workflow runs**:
+The sidebar separates **Agents**, **Workflows**, and **Runs**; the header also
+opens **Schedules** and the button-hidden workspace **Files** browser:
 
-- **New agent** starts an agent conversation, never a workflow execution. It is
-  available only for an agent shell. Agent conversations have a chat composer.
+- **New agent** asks for a name, optional additional system instructions, and
+  whether to allow incoming Agent/workflow messages. The instructions are
+  appended to the existing harness prompt, not substituted for it. Workflow-only
+  deployments can create restricted result-reviewing Agents without shell or
+  authoring tools. Agent conversations have a chat composer.
+- **Agent settings** edits name/instructions and **Allow incoming messages**.
+  Multiple Agents can opt in independently; there is no workspace default or
+  per-run recipient grant. DML names its destination explicitly. Instruction
+  edits require an idle Agent; receiver permission is checked on every send. See [Agent management](SERVE_WORKFLOWS.md#agent-creation-settings-and-deletion).
+- The trash button permanently deletes an Agent's private runtime/history/inbox/
+  traces/draft and shared-journal records, revokes its receiver permission and pauses
+  schedules targeting it. **Close** remains separate and retains saved history.
+  Published workflows and ordinary workspace files are not deleted.
 - Clicking a workflow opens its input dialog and creates a **new, independent
   workflow execution session** named after that workflow. It does not run inside
   or interrupt the selected agent conversation. The workflow run has no composer;
   status and typed result/outputs are also available in `session.workflow`.
 - Completed workflow roots remain live when they may own processes. Explicitly
   close unneeded runs to release a slot; closing stops their managed processes.
-- Agent titles are generated by the selected model after the first chat and every
-  third chat. The naming job has no tools, a 12-second timeout, at most 64 output
-  tokens, and bounded question/answer context. Naming usage is included in session
+- Unless a user supplied a name, Agent titles are generated by the selected model after the first chat and every
+  third chat. It generates a purpose-based name and one-sentence summary. The naming
+  job has no tools, a 12-second timeout, at most 160 output tokens, and bounded
+  question/answer context. Naming usage is included in session
   totals (`usage.source: session_title`). Failure falls back to the first question
   and never fails the chat. A manual rename wins races and disables auto-naming
   for that conversation. An untitled continued conversation is named from its
@@ -197,6 +245,13 @@ authentication and tool policy apply. Missing/corrupt saved process metadata is
 reported rather than overwritten. A new conversation is the fallback when an
 old deployment cannot be restored.
 
+Executable snapshots must preserve clause order within each Prolog predicate.
+Older builds with the source-view ordering defect could save reordered clauses,
+breaking cut/fallback dispatch and coordinator reuse. Updating the SDK does not
+repair those already-saved programs: redeploy the reviewed original source and
+start a fresh Agent. Do not guess a new clause order or replay failed jobs as a
+migration. Removing saved state is a separate, explicitly destructive action.
+
 **Conversation continuation is not process recovery.** The UI/API explicitly list
 previous interrupted process attempts: those managed processes stopped when the
 old runtime ended and were **not restarted**. Old forms, input handles, mailboxes
@@ -254,8 +309,11 @@ The UI renders sanitized Markdown with the same marked/DOMPurify stack as
 DeepClause web. Code fences remain code; HTML applications, scripts, remote media
 embeds and the `dc.call`/workspace bridges are never enabled. File
 inputs are existing workspace-relative files, with real-path/symlink containment
-checks for manual workflows and assistant-declared tools. Upload/download and
-filesystem browsing are not part of this version.
+checks for manual workflows and assistant-declared tools. File inputs offer an
+upload or workspace picker, Files opens a bounded browser, and relative Markdown
+file links, `download_file` and DML `output(file(Path))` produce authenticated
+attachment ribbons. HTML is never executed on the Work origin. See the
+[file policy and API](SERVE_WORKFLOWS.md#files-browser-picker-and-downloads).
 
 ## Event journal
 
@@ -310,10 +368,11 @@ no bearer secret is embedded in documentation responses.
 | `GET /api/docs` / `GET /api/openapi.json` | Authenticated harness-specific docs / OpenAPI |
 | `GET /api/harness` | Public Work interface, model/capabilities and persistence health |
 | `GET /api/sessions` | Live and archived sessions |
-| `POST /api/sessions` | New agent conversation (`{ "title": "…" }`, or `{}`); 409 for workflow-only shells |
+| `POST /api/sessions` | New Agent `{title,additionalSystemPrompt,allowMessages}`; a name is required for workflow-only result-reviewing Agents |
 | `POST /api/workflows/:name/runs` | New isolated workflow execution (`{ "inputs": {…} }`); returns 202, sessionId and operationId |
 | `POST /api/sessions/:id/continue` | Explicit saved-agent continuation (`{}`); returns restored view and process-loss notice |
-| `GET/PATCH/DELETE /api/sessions/:id` | Inspect, rename an agent, explicitly close |
+| `GET/PATCH/DELETE /api/sessions/:id` | Inspect/edit Agent settings; DELETE closes and retains history |
+| `DELETE /api/sessions/:id?purge=true` | Permanently delete an Agent and its private records |
 | `POST /api/sessions/:id/operations` | Agent chat / live suspension resume; legacy workflow starts remain compatible; returns 202 |
 | `POST /api/sessions/:id/cancel` | Cancel the identified current operation |
 | `POST /api/sessions/:id/inputs/:inputId` | Answer/cancel pending input |
@@ -394,7 +453,10 @@ to trusted users; use `--no-tools` when shell access is not needed.
 `--sandbox` selects the **AgentVM Linux/WASM shell backend** for DML workflows,
 background processes, and explicitly declared assistant bash tools. Each live
 session lazily starts its own VM on its first bash call, mounts the workspace
-read/write at `/workspace`, and disables guest networking. Model requests still
+read/write at `/workspace`, and disables guest networking by default. `--allow-network`
+explicitly enables outbound VM TCP/UDP; `--no-allow-network` disables it. These
+flags require `--sandbox`; they do not change a host shell's network policy.
+Networking includes reachable host/private networks, not just the Internet. Model requests still
 use the server's configured model backend, not guest networking. Bash calls within
 one session share a command channel and are serialized; different sessions retain
 independent VMs. Cancelling an active command or hitting its timeout resets that
@@ -411,14 +473,124 @@ model provider, or all SDK operations. Native/workspace operations remain subjec
 to the SDK's existing boundaries and operator grants.
 
 Default bind is loopback with a generated token. Explicit tokens must contain at
-least 24 non-whitespace characters. Non-loopback requires an explicit secret and
-expected public origin:
+least 24 non-whitespace characters. Non-loopback always requires an explicit secret
+and, by default, an expected public origin:
 
 ```bash
 export DC_SERVE_TOKEN='a-long-random-secret-at-least-24-characters'
 deepclause serve writing.dml --host 0.0.0.0 \
   --public-url https://work.example.com --token-env DC_SERVE_TOKEN
 ```
+
+### Optional Host and Origin checks
+
+Both checks are **enabled by default** and can be disabled independently:
+
+- `--no-host-check` accepts requests addressed to other hostnames/IPs.
+- `--no-origin-check` accepts a supplied `Origin` other than the canonical origin.
+  An absent Origin is already allowed for clients such as curl.
+
+For a trusted deployment that needs access through multiple addresses:
+
+```bash
+export DC_SERVE_TOKEN="$(openssl rand -hex 32)"
+deepclause serve writing.dml --host 0.0.0.0 --port 8080 \
+  --token-env DC_SERVE_TOKEN --no-host-check --no-origin-check
+```
+
+Choose a real hostname/IP in the browser, not `0.0.0.0`. `--public-url` is optional
+only when **both** checks are disabled; when provided it remains the canonical
+origin for startup links and API documentation. Disabling only one check leaves
+the other enforced against that origin, so accepting alias Host headers alone
+does not accept alias browser Origins on POST requests.
+
+SDK callers use `startServe({ ..., hostCheck: false, originCheck: false })`.
+These are startup options, not settings an Agent or HTTP client can change.
+The CLI reports both states and warns when either check is disabled.
+
+**This reduces DNS-rebinding/cross-origin protection.** Bearer authentication and
+non-loopback token requirements are unchanged. It does not enable CORS, add
+permissive preflight responses, relax CSP, grant sandbox/network access, or
+remove the separate app-preview gateway checks. Use only on trusted networks
+with trusted clients; prefer explicit origins and TLS for exposed deployments.
+
+### App previews on a public plain-HTTP deployment
+
+When the Work origin is not loopback, previews need a name browsers can reach
+the per-app ports through:
+
+```bash
+deepclause serve app-agent.dml --host 0.0.0.0 --port 8080 \
+  --public-url http://laptop.example.ts.net:8080 --token-env DC_SERVE_TOKEN \
+  --sandbox --allow-network --allow-previews --preview-host laptop.example.ts.net
+```
+
+`--preview-host` is the explicit opt-in. It only names the origin; the server
+still owns the per-app ports, one-time launch, cookie authentication, request/
+response limits and blocked redirects described below. The Work page's CSP
+frames that host on any port, and each app keeps its own origin.
+
+Requirements and limits:
+
+- Every preview port range must be reachable by the browser (e.g. all ports on a
+  tailnet or private LAN). A normal reverse proxy that forwards only `:8080`
+  cannot reach them.
+- The preview gateway binds the same address as `--host` (for example `0.0.0.0`),
+  so remote clients can connect. Restrict that with firewall rules when needed.
+- Plain HTTP only. An `https` Work origin needs TLS for every preview port, i.e.
+  a per-app hostname/certificate; that mode is not implemented. Keep previews on
+  loopback behind such a proxy, or host them on a separate plain-HTTP interface.
+- Apps still must not be treated as trusted: keep the Work token out of them and
+  publish only what the VM is allowed to expose.
+- Cookies are host-scoped, not port-scoped: the preview cookie lives on
+  `--preview-host`, the same host as the Work UI. It is HttpOnly and per-preview
+  random, and the Work UI authenticates with session storage rather than cookies.
+
+### Local VM app previews
+
+```bash
+deepclause serve app-agent.dml --sandbox --allow-network --allow-previews
+```
+
+This opt-in supports loopback Work deployments by default, and remote plain-HTTP
+deployments through `--preview-host <hostname>` (see above). Start an app bound to
+`0.0.0.0` inside the session VM, then
+publish its guest port in **Apps**, through the authenticated API, or from trusted
+DML using `exec(bash(previewPort:3000), Result)`. Host bash tools expose this field
+only when previews are enabled. To unpublish use
+`exec(bash(closePreviewPort:3000), Result)`. Do not combine app actions with
+`command`/`argv`. Publication is not a readiness check or a server launch.
+
+Each app gets its own ephemeral HTTP origin (loopback by default), never a path
+on the authenticated Work origin, so app code cannot read the Work UI's token,
+cookies or storage. **Apps → Open preview**
+mints a one-use URL (60-second validity) and establishes a session-lifetime
+HttpOnly/SameSite cookie before loading the app. Never send the Work bearer token
+to that origin. The proxy drops browser Authorization/Cookie and app Set-Cookie
+headers; app HTML never executes on the Work origin. The sandboxed iframe has no
+SDK bridge, top navigation/popups, service workers or external browser network
+access. Root-relative assets and HTTP APIs work; WebSockets/HMR, CDN assets,
+public publishing and remote/reverse-proxy previews are not supported yet.
+
+Ports are integers 1024..65535, at most three per session; clients cannot choose
+arbitrary target hosts or host bind ports. The internal TCP forward always binds
+the gateway's loopback; the preview gateway itself listens on loopback unless
+public hosting is enabled. Local OS processes can access loopback: this is not
+multi-user/tenant isolation. Requests are bounded to 1 MiB, responses to 16 MiB,
+and proxy idle timeouts to 30 seconds. External redirects are rejected.
+
+Close publication to revoke its listeners/connections; it does not kill the guest
+server process. Session close/interruption, VM reset and serve shutdown revoke all
+previews. No app process or port forward is restored/replayed. Starting an app
+with `... >/tmp/app.log 2>&1 </dev/null &` keeps its console output out of the
+programmatic shell channel; inspect the log and actual HTTP response for readiness.
+
+API (all require normal Work bearer authentication):
+
+- `GET /api/sessions/{id}/previews`
+- `POST /api/sessions/{id}/previews` with `{"port":3000}`
+- `POST /api/sessions/{id}/previews/3000/launch` with `{}`
+- `DELETE /api/sessions/{id}/previews/3000`
 
 ### Binding to a specific address or LAN
 
@@ -439,13 +611,14 @@ deepclause serve writing.dml --host 0.0.0.0 --port 9090 \
 
 Use a specific interface IP instead of `0.0.0.0` to bind only that interface.
 Open the printed public URL; `0.0.0.0` is a bind address, not a browser destination.
-Non-loopback bindings still require an explicit token and public origin to prevent
-accidental unauthenticated exposure/DNS rebinding. Plain HTTP exposes the token to
+Non-loopback bindings always require an explicit token; a public origin is also
+required unless both request checks are explicitly disabled as described above.
+Plain HTTP exposes the token to
 the network: use it only on a trusted LAN, or use HTTPS via a reverse proxy.
 The CLI prints the actual listening address/port separately from the public URL.
 
 Use a TLS reverse proxy that preserves the public Host, disables buffering for
-SSE, and allows long-lived event responses. Host/Origin checks are exact. No provider
+SSE, and allows long-lived event responses. Enabled Host/Origin checks are exact. No provider
 credentials are sent to the browser; no login or arbitrary RPC endpoint exists.
 
 ## Development checks
@@ -453,9 +626,39 @@ credentials are sent to the browser; no login or arbitrary RPC endpoint exists.
 ```bash
 npm run test:serve          # builds worker/assets, then focused tests
 npm run smoke:serve         # Node >=22 + Google Chrome; CHROME overrides binary
+npm run smoke:previews      # real AgentVM app + Chrome isolation/cleanup checks
+DC_TEST_AGENTVM=1 npx vitest run tests/serve-previews-vm.test.ts
 npm test
 npm run check:runtime
 ```
 
 The SDK package includes UI assets and workers. No sibling web checkout, browser
 WASM/Pyodide installation or frontend development server is needed at runtime.
+
+## Agent inbox and headless subagent results
+
+Agent shells can opt into `inbox: _{sources:[process]}` (Work contract 3). A declared
+Work tool/hook captures `agent_self(Main)` and passes it to a child; the child uses
+`agent_post(Main, message{text:Text, data:result{...}}, Id)`. Serve's session worker
+queues the message durably, then schedules the ordinary hook/assistant turn through
+its server-owned operation machinery. No SSE connection or browser is required.
+The transcript labels the process sender; returning users see responses and unread
+background counts. Human/tool approvals still wait for explicit input.
+
+The inbox status panel provides Pause/Resume background. Pausing holds subsequent
+messages; Stop cancels the current operation. Authenticated live-session control:
+`POST /api/sessions/{id}/inbox` with `{"action":"pause"}` or
+`{"action":"resume"}`. No API allows arbitrary cross-session posting. Limits,
+checkpoint failures and hook errors pause delivery instead of silently retrying.
+On server restart, running messages are interrupted and pending data is held until
+human activity or explicit resume. Processes/services are never restarted.
+
+Try from the SDK checkout:
+
+```sh
+deepclause serve sdk-examples/subagent-inbox.dml
+```
+
+Ask for one or more self-contained background tasks. Workers are bounded and
+intentionally have no host/browsing tools. See [the inbox contract](WORK_AGENT_INBOX.md)
+and [implementation plan](WORK_AGENT_INBOX_PLAN.md) for details.

@@ -20,7 +20,7 @@ export const REFERENCE_TOPICS: ReadonlyArray<{
   { topic: 'processes', asset: 'dml-processes', title: 'Processes and concurrency', when: 'swarm, spawn, services, mailboxes and cleanup' },
   { topic: 'media', asset: 'dml-media', title: 'Images and media', when: 'vision input, display, generation capability and HTML' },
   { topic: 'forms', asset: 'dml-forms', title: 'Structured human input', when: 'fixed/dynamic forms, validation, cancellation, foreground execution' },
-  { topic: 'authoring', asset: 'dml-authoring', title: 'Authoring workflow', when: 'define, delete, transactions and conservative changes' },
+  { topic: 'authoring', asset: 'dml-authoring', title: 'Authoring workflow', when: 'collaborative plans, retrieval pipelines, workflow reuse, dates, transactions and conservative changes' },
   { topic: 'debugging', asset: 'dml-debugging', title: 'Debugging and tests', when: 'failure, wrong bindings, tool errors or execution contexts' },
   { topic: 'patterns', asset: 'harness-patterns', title: 'Design recipes', when: 'choose the smallest orchestration pattern' },
   { topic: 'examples', asset: 'harness-examples', title: 'Runnable canonical examples', when: 'copy a complete tested shape with prerequisites and expected results' },
@@ -28,7 +28,7 @@ export const REFERENCE_TOPICS: ReadonlyArray<{
 ];
 const ALIASES: Record<string, string> = {
   dml: 'language', 'harness-patterns': 'patterns', 'dml-forms': 'forms',
-  'host-tools': 'tools', 'dml-tools': 'tasks',
+  'host-tools': 'tools', 'dml-tools': 'tasks', 'workflow-catalog': 'workflows',
 };
 export function referenceTopic(value: string): string {
   const key = value.trim().toLowerCase();
@@ -116,7 +116,8 @@ function page(topic: string, blocks: string[], options: ReferenceOptions, hash: 
 export function referenceIndex(): string {
   return ['# Reference index', 'Read one relevant contract before using an unfamiliar feature; follow its section ids, not repository paths.',
     ...REFERENCE_TOPICS.map((entry) => `- ${entry.topic}: ${entry.title} — ${entry.when}`),
-    '- tools (alias host-tools): the CURRENT host catalog and parameter schemas.',
+    '- tools (alias host-tools): the CURRENT host catalog, scope restrictions and parameter schemas.',
+    '- workflows: CURRENT reusable workflow names, typed contracts and revision pins (when supplied by the host).',
     'reference({topic}) returns an index. Use section (an id from that index), query (search), and offset (returned continuation).',
     'Do not reread the whole library each turn. After a contract error, consult that feature before retrying.',
   ].join('\n');

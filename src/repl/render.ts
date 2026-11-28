@@ -622,6 +622,15 @@ export class ReplRenderer implements ReplEventRenderer {
       return;
     }
 
+    // Inbox status updates are metadata, not text, and must not flush a stream.
+    if (event.type === 'agent_inbox') return;
+    if (event.type === 'agent_message') {
+      this.stopSpinner(); this.flushStream();
+      const sender = (event.agentMessage?.sender.name ?? 'process').replace(/[\x00-\x1f\x7f]/g, ' ').slice(0, 120);
+      this.writeLine(this.paint(`Background · ${sender}`, ANSI.cyan));
+      return;
+    }
+
     if (event.type === 'workflow_result') {
       this.stopSpinner(); this.flushStream();
       this.writeLine(event.content ?? '');
@@ -687,6 +696,9 @@ export class ReplRenderer implements ReplEventRenderer {
         this.writeFrameText(prefix, bounded, ANSI.output, event.frameKind === 'nested');
         break;
       }
+      case 'download':
+        this.writeFrameText(prefix,`File: ${event.download?.path ?? ''}`,ANSI.output,false);
+        break;
       case 'answer':
         this.writeFrameText(prefix, event.content ?? '', ANSI.answer, false);
         break;
