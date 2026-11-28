@@ -1,5 +1,77 @@
 # Changelog
 
+## 0.7.0 - 2026-11-26
+
+### Added
+
+- **`deepclause serve`: agent-hosted Work.** An authenticated HTTP server with a
+  bundled web UI hosts the harness, its Agents and its workflows. Sessions own
+  requests, cancellation, model usage, processes, traces, diagrams and event
+  history; browser disconnects never cancel work. Bearer auth, Host/Origin checks
+  (independently opt-out), bounded concurrency and atomic state are enforced.
+- **Workflows as versioned artifacts.** One workflow per source bundle with
+  immutable revisions and linked assets; publication is explicit and does not
+  run or test the workflow. Published runs pin source, assets and inputs, so a
+  later commit cannot change an existing run. `run_workflow/3` composes named
+  workflows with typed inputs under a bounded, cycle-checked catalog pinned for
+  the whole root operation. Authors edit in a separate draft workspace; the
+  web UI offers conversation plus code, diffs, history restore, workflow settings
+  and linked-file previews per published version.
+- **Work agent inbox and hooks.** A durable, bounded inbox for messages between
+  Agents and workflows, with independent receive permissions, acceptance-time
+  rechecks, FIFO delivery, shared budgets, truthful receipts and no replay after
+  restart. Hooks expose bounded state and let a normal turn continue, reject or
+  consume a message. Agent discovery/broadcast reports partial results
+  truthfully and never grants permission by itself.
+- **Workspace files and schedules.** A guarded file API (list, bounded preview,
+  download, upload, run-input snapshots) that refuses private state, auth data,
+  symlinks and traversal; Croner-backed schedules with explicit enablement,
+  timezone, run caps, durable claims and no overlap or catch-up.
+- **App previews.** Opt-in, session-owned HTTP previews from AgentVM ports on
+  their own origins, with one-use launch URLs, a separate HttpOnly cookie,
+  blocked credentials/redirects, bounded proxying and immediate revocation.
+  `--preview-host` adds plain-HTTP preview hosting when the Work origin is not
+  loopback; loopback remains the default.
+- **Authoring and capability guidance.** Scoped capability reports separate
+  author-model tools, draft execution and published runs, and state missing
+  Bash, network or retrieval truthfully. The author prompt asks for a short
+  collaborative plan before edits, with no authoring modes or extra approvals.
+- **Time-zone predicates.** `zone_date_time/3` and `local_date_time/2` resolve
+  IANA zones and the host zone through the host database (the WASM engine has no
+  tzdata and its `stamp_date_time/3` only accepts UTC or an integer offset).
+  `zone_offset/3` exposes the offset east of UTC.
+- **Reasoning control reaches every backend.** `with_reasoning/2` now applies to
+  pi and environment backends per task scope, and `--thinking` works with
+  `--backend env` by mapping through the bundled model database.
+- **Examples.** Hooked agent, subagent inbox and deep-research examples, plus
+  serve smoke scripts for previews and workflow authoring.
+
+### Changed
+
+- Serve protocol 7 and Work contract 3. A running server must be restarted with
+  a matching build; saved sessions and workflows keep working across restarts.
+- Draft tests now use the server's configured host tools, sandbox and network
+  policy, including Bash. Source stays in the draft workspace, but commands,
+  network calls, messages and composed workflow calls are real; transactions do
+  not undo external effects.
+- Published workflow source resolves its own bundle-relative file references
+  (exact `script_file/2` paths and matching literals) to the immutable revision
+  copy, so linked scripts keep working after publication.
+
+### Fixed
+
+- **Clause order was corrupted by REPL source views.** `repl_same_indicator/5`
+  rotated the first clause to the end when rendering a loadable view, putting a
+  catch-all before request clauses and a fresh coordinator before reuse.
+  Order-preserving `repl_same_indicator/4` and replacement of the append cache
+  keep clauses, duplicates and cuts intact through export, snapshots and resume.
+- Serve notifications distinguish real backpressure from preparation/late-delivery
+  failures; inbox tombstones, deletion and revocation stay serialized and
+  fail-closed, and an interrupted operation cannot resurrect a closed Agent.
+- Reasoner output that arrives without `onText` is still returned, and streamed
+  reasoning is not duplicated.
+- Deleting the initial Example Agent no longer removes later capability reports.
+
 ## 0.6.0 - 2026-11-17
 
 ### Added
