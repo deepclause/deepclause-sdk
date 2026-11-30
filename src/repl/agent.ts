@@ -567,10 +567,15 @@ export class HarnessAgent {
           ? (toolFailure instanceof Error ? toolFailure.message : String(toolFailure))
           : toolResultFailure(result);
         const text = stringifyToolResult(failureMessage ? { error: failureMessage } : result);
+        // Events carry a bounded structured result so a UI can render real
+        // output (stdout/stderr) without re-running the tool.
+        const EVENT_RESULT_LIMIT = 32 * 1024;
+        const boundedResult = text.length <= EVENT_RESULT_LIMIT;
+        const eventResult = boundedResult ? result : { truncated: true, preview: text.slice(0, EVENT_RESULT_LIMIT) };
         if (failureMessage) {
-          yield { type: 'tool_call', toolName: call.name, toolArgs: call.arguments, toolState: 'failed', toolError: text.slice(0, 200), toolDurationMs: Date.now() - toolStartedAt };
+          yield { type: 'tool_call', toolName: call.name, toolArgs: call.arguments, toolState: 'failed', toolError: text.slice(0, 200), toolDurationMs: Date.now() - toolStartedAt, toolResult: eventResult, ...(boundedResult ? {} : { toolResultTruncated: true }) };
         } else {
-          yield { type: 'tool_call', toolName: call.name, toolArgs: call.arguments, toolState: 'completed', toolSummary: text.slice(0, 200), toolDurationMs: Date.now() - toolStartedAt };
+          yield { type: 'tool_call', toolName: call.name, toolArgs: call.arguments, toolState: 'completed', toolSummary: text.slice(0, 200), toolDurationMs: Date.now() - toolStartedAt, toolResult: eventResult, ...(boundedResult ? {} : { toolResultTruncated: true }) };
         }
         this.messages.push({ role: 'tool', content: text, toolCallId: call.id, toolName: call.name });
       }

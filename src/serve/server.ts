@@ -7,7 +7,7 @@ import { HistoryStore, assertHarnessName } from '../repl/history.js';
 import { createLimitedBackend } from '../repl/backend.js';
 import { LiveSession, type SessionOptions } from './sessions.js';
 import { EventJournal, atomicJson } from './storage.js';
-import type { SessionView, EventRecord, Operation, ManagedProcess } from './protocol.js';
+import type { SessionView, EventRecord, Operation, ManagedProcess, ChatAttachment } from './protocol.js';
 import { workInvocation } from '../work/index.js';
 import { descendWorkflowCall } from './workflow-calls.js';
 import { buildApiDocumentation } from './api-docs.js';
@@ -882,7 +882,29 @@ export async function startServe(options: ServeOptions) {
       if (route[3] === 'operations' && route.length === 4 && method === 'POST') {
         const body = await jsonBody(request);
         let op: Operation;
-        if (body.kind === 'chat' && typeof body.text === 'string' && body.text.trim() && body.text.length <= 50000) op = { kind: 'chat', text: body.text };
+        if (body.kind === 'chat' && typeof body.text === 'string' && body.text.trim() && body.text.length <= 50000) {
+          // Attachments are workspace files the client already uploaded or picked.
+          // They travel with the operation so the prompt, history and UI agree.
+          let attachments: ChatAttachment[] | undefined;
+          const requested = body.attachments as unknown;
+          if (requested !== undefined) {
+            if (!Array.isArray(requested)) fail(400, 'attachments must be an array of workspace files');
+            const list = requested as unknown[];
+            if (list.length > 5) fail(400, 'At most five attachments per message');
+            attachments = [];
+            let total = 0;
+            for (const item of list) {
+              const entry = (item ?? {}) as { path?: unknown; name?: unknown };
+              if (typeof entry.path !== 'string') fail(400, 'Each attachment needs a workspace-relative path');
+              let info;
+              try { info = await files.info(entry.path); } catch (error) { fail(Number((error as {status?:number}).status) || 400, String(error)); }
+              total += info!.size;
+              if (total > 25 * 1024 * 1024) fail(413, 'Attachments exceed 25 MiB');
+              attachments.push({ path: info!.path, name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 160) : info!.name, size: info!.size });
+            }
+          }
+          op = { kind: 'chat', text: body.text, ...(attachments?.length ? { attachments } : {}) };
+        }
         else if (body.kind === 'workflow' && typeof body.name === 'string' && body.inputs && typeof body.inputs === 'object' && !Array.isArray(body.inputs)) op = { kind: 'workflow', name: body.name, inputs: body.inputs as Record<string, unknown> };
         else if (body.kind === 'resume') op = { kind: 'resume' };
         else fail(400, 'Invalid Work operation');

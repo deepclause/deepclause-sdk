@@ -388,6 +388,8 @@ export interface DMLEvent extends FrameEventMeta {
   toolSummary?: string;
   /** Tool failure message when available (only for 'tool_call' events) */
   toolError?: string;
+  /** True when the structured tool result exceeded the event bound. */
+  toolResultTruncated?: boolean;
   /** Token usage from an LLM call (only for 'usage' events) */
   usage?: LLMUsage;
   /** Compaction scope (only for 'memory_compaction' events) */

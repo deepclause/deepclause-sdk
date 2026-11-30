@@ -41,6 +41,39 @@ function markBackgroundRead() {
   sessionKey = ''; setTimeout(() => render(), 0);
 }
 const drafts = new Map();
+const pendingAttachments = [];
+const MAX_ATTACHMENTS = 5;
+function formatBytes(bytes) {
+  const size = Number(bytes) || 0;
+  if (size < 1024) return `${size} B`;
+  if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
+  return `${(size / 1024 / 1024).toFixed(1)} MB`;
+}
+function attachmentChips(attachments, { removable = false } = {}) {
+  const row = el('div', undefined, 'attachments');
+  attachments.forEach((file, index) => {
+    const chip = el('span', undefined, 'attachment-chip');
+    const open = el('button', file.name || file.path, 'attachment-open');
+    open.type = 'button'; open.title = file.path;
+    open.onclick = () => downloadFile({ path: file.path, name: file.name || file.path });
+    chip.append(open, el('small', formatBytes(file.size)));
+    if (removable) {
+      const remove = el('button', '×', 'attachment-remove'); remove.type = 'button';
+      remove.setAttribute('aria-label', `Remove ${file.name || file.path}`);
+      remove.onclick = () => { pendingAttachments.splice(index, 1); renderPendingAttachments(); };
+      chip.append(remove);
+    }
+    row.append(chip);
+  });
+  return row;
+}
+function renderPendingAttachments() {
+  const box = $('#attachments');
+  window.__attachRender = pendingAttachments.length;
+  if (!pendingAttachments.length) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  box.replaceChildren(attachmentChips(pendingAttachments, { removable: true }));
+}
 const scrollPositions = new Map();
 let restoreScroll = false;
 let refreshTimer;
@@ -139,6 +172,7 @@ async function selectSession(id) {
   if ($('#modal').dataset.appSession) $('#modal').close();
   selected = id;$('#author-workspace').classList.remove('show-code');$('#source').replaceChildren(icon('edit'),document.createTextNode('Code'));restoreScroll = true; transcriptKey = ''; processKey = ''; toggleNav(false);
   sessionStorage.setItem('dc-serve-session', id); message.value = drafts.get(id) || '';
+  pendingAttachments.splice(0); renderPendingAttachments();
   if (!loadedSessions.has(id)) { await loadHistory(id); loadedSessions.add(id); }
   await refresh();
 }
@@ -246,6 +280,115 @@ function workflowResult(workflow) {
   if (result.error) node.append(el('div', result.error, 'result-empty error'));
   return node;
 }
+
+// ---- tool pills ----------------------------------------------------------
+let toolTimer;
+const toolOpen = new Set();
+let reasoningOpen = true;
+const formatElapsed = ms => ms < 1000 ? `${ms} ms` : `${(ms / 1000).toFixed(1)} s`;
+const toolQuote = value => /^[A-Za-z0-9_@%+=:,./-]+$/.test(value) ? value : JSON.stringify(value);
+function startToolTimer() {
+  if (toolTimer) return;
+  toolTimer = setInterval(() => {
+    for (const node of document.querySelectorAll('[data-tool-elapsed]')) {
+      const since = Number(node.dataset.toolElapsed);
+      if (Number.isFinite(since)) node.textContent = formatElapsed(Date.now() - since);
+    }
+  }, 500);
+}
+function stopToolTimer() { if (toolTimer) { clearInterval(toolTimer); toolTimer = undefined; } }
+
+/** Correlate the starting/completed events of one tool call into one record. */
+function collectToolCalls(list) {
+  const calls = [], byStart = new Map(), pending = new Map();
+  for (const record of list) {
+    if (record.kind !== 'runtime' || record.payload?.type !== 'tool_call') continue;
+    const event = record.payload;
+    const bucket = `${event.frameId || ''}|${event.toolName || 'tool'}`;
+    if (event.toolState === 'starting') {
+      const call = { startSeq: record.seq, name: event.toolName || 'tool', args: event.toolArgs ?? {},
+        startedAt: Date.parse(record.time) || Date.now(), state: 'running' };
+      calls.push(call); byStart.set(record.seq, call);
+      const queue = pending.get(bucket) ?? []; queue.push(call); pending.set(bucket, queue);
+    } else {
+      const queue = pending.get(bucket) ?? [];
+      const call = queue.shift();
+      if (!call) continue;
+      call.state = event.toolState === 'completed' ? 'done' : 'failed';
+      call.duration = event.toolDurationMs;
+      call.summary = event.toolSummary;
+      call.exitCode = event.toolExitCode;
+      call.result = event.toolResult;
+      call.error = event.toolError;
+      if (event.toolArgs) call.args = event.toolArgs;
+      call.finishedAt = Date.parse(record.time) || (call.startedAt + (call.duration ?? 0));
+    }
+  }
+  return { calls, byStart };
+}
+
+function toolOutputBlock(text, label) {
+  const value = String(text ?? '');
+  if (!value) return null;
+  const lines = value.split('\n');
+  const MAX_LINES = 60, MAX_CHARS = 4000;
+  const truncated = value.length > MAX_CHARS || lines.length > MAX_LINES;
+  if (!truncated) return el('pre', value, 'tool-output');
+  const head = lines.slice(0, MAX_LINES).join('\n').slice(0, MAX_CHARS);
+  const box = el('div', undefined, 'tool-output-wrap');
+  const pre = el('pre', head, 'tool-output');
+  const more = button(`Show all (${lines.length} lines, ${formatBytes(new Blob([value]).size)})`, () => {
+    pre.textContent = value;
+    more.remove();
+  }, undefined, 'btn small');
+  box.append(label ? el('small', label, 'muted') : document.createTextNode(''), pre, more);
+  return box;
+}
+
+function toolBadge(call) {
+  const bash = call.name === 'bash';
+  const badge = el('details', undefined, `tool-badge ${call.state}`);
+  badge.open = toolOpen.has(call.startSeq);
+  badge.addEventListener('toggle', () => { if (!badge.isConnected) return; if (badge.open) toolOpen.add(call.startSeq); else toolOpen.delete(call.startSeq); });
+  const summary = el('summary');
+  const stateIcon = call.state === 'running'
+    ? el('span', undefined, 'spinner tool-spinner')
+    : icon(call.state === 'done' ? 'play' : 'stop');
+  summary.append(stateIcon, el('span', call.name, 'tool-badge-name'));
+  if (call.state === 'running') {
+    const elapsed = el('span', formatElapsed(Date.now() - call.startedAt), 'tool-elapsed');
+    elapsed.dataset.toolElapsed = String(call.startedAt);
+    summary.append(elapsed);
+  } else {
+    const bits = [];
+    if (typeof call.duration === 'number') bits.push(formatElapsed(call.duration));
+    if (bash && typeof call.exitCode === 'number') bits.push(`exit ${call.exitCode}`);
+    summary.append(el('span', bits.join(' · '), 'tool-meta'));
+  }
+  badge.append(summary);
+
+  const body = el('div', undefined, 'tool-body');
+  const args = call.args ?? {};
+  if (bash) {
+    const command = Array.isArray(args.argv) ? args.argv.map(item => toolQuote(String(item))).join(' ') : String(args.command ?? '');
+    if (command) { const line = el('code', command, 'tool-command'); line.title = 'Command'; body.append(line); }
+    if (call.state === 'failed' && call.error) body.append(el('pre', String(call.error), 'tool-output tool-error'));
+    const stdout = toolOutputBlock(call.result?.stdout, 'stdout');
+    const stderr = toolOutputBlock(call.result?.stderr, 'stderr');
+    if (stdout) body.append(stdout);
+    if (stderr) body.append(stderr);
+    if (!stdout && !stderr && call.state === 'done') body.append(el('small', 'No output.', 'muted'));
+    if (call.state === 'running') body.append(el('small', 'Running…', 'muted'));
+  } else {
+    if (Object.keys(args).length) body.append(el('pre', JSON.stringify(args, null, 2), 'tool-output'));
+    if (call.error) body.append(el('pre', String(call.error), 'tool-output tool-error'));
+    else if (call.result !== undefined) body.append(el('pre', JSON.stringify(call.result, null, 2), 'tool-output'));
+    if (call.state === 'running') body.append(el('small', 'Running…', 'muted'));
+  }
+  badge.append(body);
+  return badge;
+}
+
 function renderTranscript() {
   const transcript = $('#transcript'); const session = current();
   const list = (events.get(selected) || []).filter(record => ['operation_started', 'runtime', 'diagram_finished', 'operation_finished', 'session_interrupted', 'session_continued'].includes(record.kind));
@@ -253,12 +396,34 @@ function renderTranscript() {
   if (key === transcriptKey) return; transcriptKey = key;
   const atBottom = transcript.scrollTop + transcript.clientHeight >= transcript.scrollHeight - 60;
   const nodes = [],downloaded=new Set(); let streaming; let streamText = ''; let lastStream;
-  const flush = () => { if (streaming) { streaming.replaceChildren(markdown(streamText)); lastStream = streamText; } streaming = undefined; streamText = ''; };
+  let reasoningBlock; let reasoningText = '';
+  const flushReasoning = () => {
+    if (reasoningBlock) reasoningBlock.querySelector('.reasoning-size').textContent = `${reasoningText.length.toLocaleString()} chars`;
+    reasoningBlock = undefined; reasoningText = '';
+  };
+  const flush = () => {
+    flushReasoning();
+    if (streaming) { streaming.replaceChildren(markdown(streamText)); lastStream = streamText; }
+    streaming = undefined; streamText = ''; toolRow = undefined;
+  };
+  const toolCalls = collectToolCalls(list);
+  let toolRow;
+  const openTools = toolOpen;
+  const addTool = call => {
+    if (!toolRow) { toolRow = el('div', undefined, 'tool-row'); nodes.push(toolRow); }
+    toolRow.append(toolBadge(call));
+    if (call.state === 'running') startToolTimer();
+  };
   for (const record of list) {
     if (record.kind === 'operation_started') {
       flush(); lastStream = undefined;
       const op = record.payload;
-      if (op.kind === 'chat') { const node = el('article', undefined, 'message user'); node.append(el('div', 'You', 'message-label'), el('div', op.text, 'bubble')); nodes.push(node); }
+      if (op.kind === 'chat') {
+        const node = el('article', undefined, 'message user');
+        node.append(el('div', 'You', 'message-label'), el('div', op.text, 'bubble'));
+        if (op.attachments?.length) node.append(attachmentChips(op.attachments));
+        nodes.push(node);
+      }
       else { const node = el('div', undefined, 'operation-card'); const title = el('div', undefined, 'operation-title'); title.append(icon('play'), el('span', op.kind === 'workflow' ? op.name : op.kind === 'inbox' ? 'Background delivery' : 'Resume suspension')); node.append(title); if (op.inputs && Object.keys(op.inputs).length) node.append(el('pre', JSON.stringify(op.inputs, null, 2))); nodes.push(node); }
     } else if (record.kind === 'runtime') {
       const event = record.payload;
@@ -276,8 +441,20 @@ function renderTranscript() {
       else if (event.type === 'workflow_result') { flush(); nodes.push(workflowResult(event.workflow)); }
       else if (['answer', 'output'].includes(event.type)) { flush(); if (event.content && !(event.type === 'answer' && event.content === lastStream)) nodes.push(assistantMessage(event.content, event.type === 'output' ? 'Output' : 'DeepClause')); lastStream = undefined; }
       else if (event.type === 'error') { flush(); nodes.push(el('div', event.content || 'Execution failed.', 'message error')); }
-      else if (event.type === 'tool_call') {
-        flush(); const card = el('details', undefined, 'tool-card message'); const summary = el('summary'); summary.append(icon('terminal'), el('span', event.toolName || 'Tool', 'tool-name'), el('span', event.toolSummary || event.toolState || '', 'tool-summary')); card.append(summary, el('pre', JSON.stringify(event.toolResult ?? event.toolArgs ?? event.toolError ?? {}, null, 2), 'tool-output')); nodes.push(card);
+      else if (event.type === 'reasoning') {
+        if (!reasoningBlock) {
+          const block = el('details', undefined, 'reasoning-block message'); block.open = true;
+          const summary = el('summary'); summary.append(icon('chat'), el('span', 'Reasoning'), el('span', '0 chars', 'reasoning-size'));
+          const body = el('div', undefined, 'reasoning-text');
+          block.append(summary, body); nodes.push(block); reasoningBlock = block; reasoningText = '';
+        }
+        reasoningBlock.querySelector('.reasoning-text').textContent = reasoningText += event.content || '';
+        continue;
+      } else if (event.type === 'tool_call') {
+        // One pill per call: the start event renders it, the completion updates it.
+        const call = toolCalls.byStart.get(record.seq);
+        if (call) { if (streaming) { streaming.replaceChildren(markdown(streamText)); streaming = undefined; streamText = ''; } flushReasoning(); addTool(call); }
+        continue;
       } else if (details && !['form', 'usage'].includes(event.type)) { flush(); nodes.push(el('div', `${event.type}: ${event.content || event.toolSummary || event.toolName || event.taskDescription || ''}`, 'technical')); }
     } else if (record.kind === 'diagram_finished') { flush(); nodes.push(button(`View diagram: ${record.payload.entry}`, () => showDiagram(record.payload), 'diagram', 'btn small')); }
     else if (record.kind === 'operation_finished') { flush(); nodes.push(el('div', `Operation ${record.payload.status}`, `operation-note ${record.payload.status}`)); }
@@ -285,6 +462,7 @@ function renderTranscript() {
     else if (record.kind === 'session_interrupted') { flush(); nodes.push(el('div', record.payload.reason, 'message error')); }
   }
   flush();
+  if (![...document.querySelectorAll('[data-tool-elapsed]')].length) stopToolTimer();
   if (!nodes.length) {
     const welcome = el('div', undefined, 'work-welcome');
     welcome.append(el('div', undefined, 'welcome-mark'),el('h2','DeepClause Harness'),markdown(session?.mode==='develop' ? 'Describe what this workflow should do in chat, or edit the code alongside it. Review Changes, generate a diagram, test explicitly, and inspect or restore revisions in History.' : session?.summary || spec?.shell.welcome || 'Create an Agent or choose a workflow to get started.'));nodes.push(welcome);
@@ -441,6 +619,14 @@ function renderLogs() {
   const logs = el('div', undefined, 'process-logs');
   logs.append(el('small', 'Live output and recent events. Open saved logs for older history.'));
   let stream;
+  const toolCalls = collectToolCalls(list);
+  let toolRow;
+  const openTools = toolOpen;
+  const addTool = call => {
+    if (!toolRow) { toolRow = el('div', undefined, 'tool-row'); nodes.push(toolRow); }
+    toolRow.append(toolBadge(call));
+    if (call.state === 'running') startToolTimer();
+  };
   for (const record of list) {
     const event = record.payload;
     if (record.kind === 'process_registered') { stream = undefined; logs.append(el('div', `── Attempt ${record.attemptId?.slice(0, 10)} ──`, 'log-line')); }
@@ -833,14 +1019,33 @@ window.addEventListener('resize', syncPanels);
 document.addEventListener('keydown', event => { if (event.key === 'Escape' && !$('#modal').open) { toggleNav(false); toggleDock(false); } });
 $('#message').oninput = () => { drafts.set(selected, $('#message').value); $('#message').style.height = 'auto'; $('#message').style.height = Math.min($('#message').scrollHeight, 180) + 'px'; };
 $('#message').onkeydown = event => { if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) { event.preventDefault(); if (!$('#chat button').disabled && $('#message').value.trim()) $('#chat').requestSubmit(); } };
+$('#attach').onclick = () => $('#attach-input').click();
+$('#attach-input').onchange = async () => {
+  const input = $('#attach-input');
+  const files = [...(input.files ?? [])];
+  window.__attachFiles = files.length;
+  input.value = '';
+  for (const file of files) {
+    if (pendingAttachments.length >= MAX_ATTACHMENTS) { showError(new Error(`At most ${MAX_ATTACHMENTS} attachments`)); break; }
+    try {
+      $('#attach').disabled = true;
+      const uploaded = await uploadFile(file);
+      pendingAttachments.push({ path: uploaded.path, name: uploaded.name || file.name, size: uploaded.size ?? file.size });
+      renderPendingAttachments();
+    } catch (error) { showError(error); }
+    finally { $('#attach').disabled = false; }
+  }
+};
 $('#chat').onsubmit = async event => {
   event.preventDefault(); if (sending || !canMessage(current()) || current()?.operation || current()?.suspended) return;
   const sessionId = selected; const text = $('#message').value; if (!text.trim()) return;
+  const attachments = pendingAttachments.length ? pendingAttachments.map(({ path, name, size }) => ({ path, name, size })) : undefined;
   sending = true; render();
   try {
-    const start=()=>api(`sessions/${sessionId}/operations`, { kind: 'chat', text });
+    const start=()=>api(`sessions/${sessionId}/operations`, { kind: 'chat', text, ...(attachments ? { attachments } : {}) });
     await (current()?.mode==='develop' && canReopen(current()) ? withAuthorLoading(start) : start());drafts.delete(sessionId);
     if (selected === sessionId && $('#message').value === text) { $('#message').value = ''; $('#message').style.height = 'auto'; }
+    pendingAttachments.splice(0); renderPendingAttachments();
     await refresh();
   } catch (error) { showError(error); } finally { sending = false; render(); }
 };

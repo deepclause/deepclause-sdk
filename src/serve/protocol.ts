@@ -33,7 +33,8 @@ export interface RuntimeInit {
   redactions: string[];
   modelCatalog?: import('../repl/model-resolver.js').ModelCatalogEntry[];
 }
-export type Operation = { kind: 'chat'; text: string } | { kind: 'workflow'; name: string; inputs: Record<string, unknown> } | { kind: 'test'; name: string; inputs: Record<string, unknown> } | { kind: 'resume' } | { kind: 'inbox' };
+export interface ChatAttachment { path: string; name: string; size: number }
+export type Operation = { kind: 'chat'; text: string; attachments?: ChatAttachment[] } | { kind: 'workflow'; name: string; inputs: Record<string, unknown> } | { kind: 'test'; name: string; inputs: Record<string, unknown> } | { kind: 'resume' } | { kind: 'inbox' };
 export type ToRuntime =
   | { type: 'command'; id: string; method: 'operation' | 'cancel' | 'form' | 'input' | 'trace' | 'processTrace' | 'stopProcess' | 'diagram' | 'inboxControl' | 'agentDeliver' | 'source' | 'workflowCopy' | 'renameWorkflow' | 'replaceSource' | 'agentSettings' | 'dispose'; args?: unknown }
   | { type: 'resolve'; id: string; value?: unknown; error?: string }

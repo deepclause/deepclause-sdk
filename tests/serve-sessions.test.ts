@@ -37,6 +37,27 @@ async function until<T>(read: () => Promise<T>, predicate: (value: T) => boolean
   throw new Error('Timed out waiting for state');
 }
 describe('serve conversation and workflow session semantics', () => {
+  it('carries validated chat attachments into the operation, prompt and history', async () => {
+    const directory = await workspace();
+    await fs.writeFile(path.join(directory, 'notes.txt'), 'attachment body');
+    const requests: LLMBackendRequest[] = [];
+    const { request, id } = await start({ backend: { complete: async request => { requests.push(request); return { text: 'Read it.' }; } } }, source, directory);
+    const accepted = await request(`sessions/${id}/operations`, { kind: 'chat', text: 'Summarize this', attachments: [{ path: 'notes.txt' }] });
+    expect(accepted.status).toBe(202);
+    await until(() => request(`sessions/${id}`), r => !r.value.operation);
+    const history = (await request(`events/history?sessionId=${id}`)).value.events;
+    const started = history.find((event: any) => event.kind === 'operation_started' && event.payload.kind === 'chat');
+    expect(started.payload.text).toBe('Summarize this');
+    expect(started.payload.attachments).toEqual([{ path: 'notes.txt', name: 'notes.txt', size: 15 }]);
+    const prompt = requests.map(item => item.messages.map(message => message.content).join('\n')).find(text => text.includes('Summarize this'));
+    expect(prompt).toContain('Attached files');
+    expect(prompt).toContain('- notes.txt (15 bytes)');
+    expect((await request(`sessions/${id}/operations`, { kind: 'chat', text: 'x', attachments: 'nope' })).status).toBe(400);
+    expect((await request(`sessions/${id}/operations`, { kind: 'chat', text: 'x', attachments: Array.from({ length: 6 }, () => ({ path: 'notes.txt' })) })).status).toBe(400);
+    expect((await request(`sessions/${id}/operations`, { kind: 'chat', text: 'x', attachments: [{ path: '../secret' }] })).status).toBeGreaterThanOrEqual(400);
+  }, 60000);
+
+
   it('dispatches process messages and publishes replies without any browser or SSE connection', async () => {
     const program=`message(C,S,S,D) :- get_dict(source,C,Source),(Source==user -> agent_self(Main),spawn(report(Main,"first"),_),spawn(report(Main,"second"),_),D=reply("started");get_dict(message,C,T),D=reply(T)).
 report(Main,T) :- sleep(100),agent_post(Main,message{text:T,data:_{kind:report}},_).

@@ -59,7 +59,8 @@
     "check:agent-prompt": "node scripts/sync-agent-prompt.mjs --check",
     "sync:docs": "node scripts/sync-forms-doc.mjs",
     "check:docs": "node scripts/sync-forms-doc.mjs --check",
-    "eval:authoring": "node scripts/eval-authoring.mjs"
+    "eval:authoring": "node scripts/eval-authoring.mjs",
+    "smoke:render": "npm run build && node scripts/serve-render-smoke.mjs"
   },
   "dependencies": {
     "@ai-sdk/anthropic": "^3.0.35",
