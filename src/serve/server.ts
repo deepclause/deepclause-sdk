@@ -14,6 +14,7 @@ import { buildApiDocumentation } from './api-docs.js';
 import { readNamedHarness } from './harness.js';
 import { appPort } from './previews.js';
 import { WorkspaceFiles, FileError } from './files.js';
+import { MediaGrants, mediaMime, resolveHtmlAsset, streamFile, mediaHeaders, htmlAssetMime, IMAGE_LIMIT, VIDEO_LIMIT, HTML_ASSET_LIMIT } from './media.js';
 import {AgentPreferences} from './agent-preferences.js';
 import {EXAMPLE_AGENT_NAME, EXAMPLE_AGENT_SUMMARY, EXAMPLE_AGENT_INSTRUCTIONS} from './example-agent.js';
 import {loadDeploymentBundles,type DeploymentBundle} from './workflow-bundles.js';
@@ -158,6 +159,7 @@ export async function startServe(options: ServeOptions) {
   let deploymentBundles=new Map<string,DeploymentBundle>();
   let scheduler: WorkflowScheduler;
   const files = new WorkspaceFiles(workspace,stateDir);
+  const mediaGrants = new MediaGrants();
   const preferences=new AgentPreferences(path.join(stateDir,'agents.json'));
   const deleting=new Map<string,Promise<void>>();
   let deletionTail:Promise<void>=Promise.resolve();
@@ -208,6 +210,7 @@ export async function startServe(options: ServeOptions) {
         await fs.rm(path.join(stateDir,'diagrams',artifact+'.json'),{force:true});
         for(const [key,value] of diagramCache)if((value as {artifactId?:string}).artifactId===artifact)diagramCache.delete(key);
       }
+      mediaGrants.revokeSession(id);
       archived.delete(id);sessions.delete(id);recipientCache.delete(id);messageCounts.delete(id);
       await preferences.completeDeletion(id);
     });
@@ -624,7 +627,7 @@ export async function startServe(options: ServeOptions) {
     async function handle(request: http.IncomingMessage, response: http.ServerResponse) {
       response.setHeader('x-content-type-options', 'nosniff');
       response.setHeader('referrer-policy', 'no-referrer');
-      response.setHeader('content-security-policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src ${options.allowPreviews ? `http://${previewHostname}:*` : "'none'"}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
+      response.setHeader('content-security-policy', `default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' blob: data:; connect-src 'self'; frame-src 'self'${options.allowPreviews ? ` http://${previewHostname}:*` : ''}; object-src 'none'; base-uri 'none'; frame-ancestors 'none'`);
       const authority = request.headers.host;
       if (hostCheck && (!authority || authority !== new URL(publicOrigin).host)) fail(403, 'Unexpected Host');
       if (originCheck && request.headers.origin && request.headers.origin !== publicOrigin) fail(403, 'Unexpected Origin');
@@ -647,12 +650,53 @@ export async function startServe(options: ServeOptions) {
         response.writeHead(200, { 'content-type': `${asset[1]}; charset=utf-8`, 'cache-control': 'no-cache' });
         response.end(method === 'HEAD' ? undefined : await fs.readFile(new URL(`./ui/${asset[0]}`, import.meta.url))); return;
       }
+      // Inline media and HTML mini-apps authenticate with a short-lived,
+      // path-bound token instead of the bearer, so it never appears in an
+      // <img src> or iframe URL that a browser logs or a third party sees.
+      if ((method === 'GET' || method === 'HEAD') && ((route[1] === 'media' && route.length === 3) || (route[1] === 'html' && route.length >= 3))) {
+        // The Work UI's own CSP (frame-ancestors none) must not leak into a
+        // frameable media/HTML response: replace it with the file's policy.
+        for (const name of ['content-security-policy', 'x-content-type-options', 'referrer-policy']) response.removeHeader(name);
+      }
+      if ((method === 'GET' || method === 'HEAD') && route[1] === 'media' && route.length === 3) {
+        const grant = mediaGrants.resolve(route[2]);
+        if (!grant || grant.kind !== 'file') fail(404, 'Media is unavailable or expired');
+        const fileGrant = grant as import('./media.js').FileGrant;
+        const headers = mediaHeaders(fileGrant.mimeType, publicOrigin || "'none'", publicOrigin || "'none'");
+        if (method === 'HEAD') { response.writeHead(200, headers); response.end(); return; }
+        await streamFile(request, response, fileGrant.file, fileGrant.mimeType.startsWith('video/') ? VIDEO_LIMIT : IMAGE_LIMIT, { ...headers, 'content-disposition': 'inline' }); return;
+      }
+      if ((method === 'GET' || method === 'HEAD') && route[1] === 'html' && route.length >= 3) {
+        const grant = mediaGrants.resolve(route[2]);
+        if (!grant || grant.kind !== 'html') fail(404, 'HTML miniapp is unavailable or expired');
+        const htmlGrant = grant as import('./media.js').HtmlGrant;
+        const requested = route.slice(3).join('/');
+        const file = await resolveHtmlAsset(htmlGrant, requested);
+        if (!file) fail(404, 'Not found');
+        const mime = htmlAssetMime(file as string);
+        if (!mime) fail(404, 'Not found');
+        const headers = mediaHeaders(mime as string, publicOrigin || "'none'", publicOrigin || "'none'");
+        if (method === 'HEAD') { response.writeHead(200, headers); response.end(); return; }
+        await streamFile(request, response, file as string, HTML_ASSET_LIMIT, headers); return;
+      }
       const authorization = request.headers.authorization;
       const supplied = Buffer.from(authorization?.startsWith('Bearer ') ? authorization.slice(7) : '');
       const expected = Buffer.from(token);
       if (supplied.length !== expected.length || !timingSafeEqual(supplied, expected)) fail(401, 'A valid bearer token is required');
       if (closing) fail(503, 'Server is shutting down');
       const send = (value: unknown, status = 200, maxStringLength = 65536) => { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(journal.sanitize(value,maxStringLength))); };
+      if (route[1] === 'sessions' && route[3] === 'media' && route.length === 4 && method === 'POST') {
+        const id = identifier(route[2]); view(id); const body = await jsonBody(request);
+        try { const { token, grant } = await mediaGrants.issueFile(files, id, body.path); mediaGrants.prune();
+          send({ url: `${publicOrigin}/api/media/${token}`, mimeType: grant.mimeType, size: grant.size, name: grant.name }, 201);
+        } catch (error) { fail(error instanceof FileError ? error.status : 400, String(error)); } return;
+      }
+      if (route[1] === 'sessions' && route[3] === 'html' && route.length === 4 && method === 'POST') {
+        const id = identifier(route[2]); view(id); const body = await jsonBody(request);
+        try { const { token } = await mediaGrants.issueHtml(files, id, body.path); mediaGrants.prune();
+          send({ url: `${publicOrigin}/api/html/${token}/` }, 201);
+        } catch (error) { fail(error instanceof FileError ? error.status : 400, String(error)); } return;
+      }
       if (route[1] === 'files') {
         if (route.length===2 && method==='GET') { send(await files.list(url.searchParams.get('path') ?? '',numberParam(url.searchParams.get('offset'),0,10000))); return; }
         if (route[2]==='preview' && route.length===3 && method==='GET') { send(await files.preview(url.searchParams.get('path'))); return; }
@@ -900,7 +944,8 @@ export async function startServe(options: ServeOptions) {
               try { info = await files.info(entry.path); } catch (error) { fail(Number((error as {status?:number}).status) || 400, String(error)); }
               total += info!.size;
               if (total > 25 * 1024 * 1024) fail(413, 'Attachments exceed 25 MiB');
-              attachments.push({ path: info!.path, name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 160) : info!.name, size: info!.size });
+              const mimeType = mediaMime(info!.path);
+              attachments.push({ path: info!.path, name: typeof entry.name === 'string' && entry.name.trim() ? entry.name.trim().slice(0, 160) : info!.name, size: info!.size, ...(mimeType ? { mimeType } : {}) });
             }
           }
           op = { kind: 'chat', text: body.text, ...(attachments?.length ? { attachments } : {}) };

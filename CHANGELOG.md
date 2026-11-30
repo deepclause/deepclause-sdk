@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.7.1 — 2026-11-30
+
+### Added
+
+- **Inline media and HTML mini-apps.** `display_media/2` (or
+  `output(media{path, caption})`) renders images and video in the conversation;
+  `display_html/2` (or `output(html(Path, Caption))`) renders a workspace HTML
+  file in a sandboxed, directory-scoped iframe. Media is served through
+  short-lived, path-bound token URLs with Range support (16 MiB images, 64 MiB
+  video); HTML assets are guarded to the file's directory with an opaque-origin
+  sandbox, `connect-src` limited to the serving origin and no forms, top
+  navigation or arbitrary URLs.
+- **Chat attachments.** The composer uploads workspace files, shows removable
+  chips, sends `attachments` on the chat operation (five files, 25 MiB), records
+  them in history and gives the model an explicit *untrusted data* block; images
+  and video render inline in the sent message.
+- **Tool and reasoning rendering.** One pill per tool call with a running
+  spinner and live elapsed time, bash command plus capped stdout/stderr with
+  “Show all”, and one streamed reasoning block instead of per-chunk lines.
+  Completion events now carry a 32 KiB-bounded `toolResult` for real output.
+
 ## 0.7.0 - 2026-11-26
 
 ### Added

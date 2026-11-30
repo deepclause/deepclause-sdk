@@ -7283,6 +7283,8 @@ mi_call(save_image(Media, Out), StateIn, StateIn) :-
 %%   media{data: Base64} | media{data: Base64, mime: Mime}   (inline bytes)
 media_dict(media(Path, Mime), media{path: Path, mime: Mime}) :- !.
 media_dict(media(Path), media{path: Path, mime: Mime}) :- !, media_mime(Path, Mime).
+media_dict(media{path: Path, mime: Mime, caption: Caption}, media{path: Path, mime: Mime, caption: Caption}) :- !.
+media_dict(media{path: Path, caption: Caption}, media{path: Path, mime: Mime, caption: Caption}) :- !, media_mime(Path, Mime).
 media_dict(media{path: Path, mime: Mime}, media{path: Path, mime: Mime}) :- !.
 media_dict(media{path: Path}, media{path: Path, mime: Mime}) :- !, media_mime(Path, Mime).
 media_dict(media{svg: Svg}, media{path: "", mime: "image/svg+xml", kind: inline_svg, data: Svg}) :- !.
@@ -7371,9 +7373,10 @@ release_resources(Pattern) :-
     retractall(session_resource(SessionId, Pattern)).
 
 %% mi_call(output(Media), +StateIn, -StateOut)
-%% Present an image instead of text: `output(media(Path, Mime))`, `output(media(Path))`,
-%% or a dict form (`media{svg: Svg}`, `media{data: Base64, mime: Mime}`). The host
-%% renders it inline (kitty/iTerm2) or reports the path.
+%% Present an image or video instead of text: `output(media(Path, Mime))`,
+%% `output(media(Path))`, or a dict form (`media{svg: Svg}`,
+%% `media{data: Base64, mime: Mime}`, `media{path: Path, caption: Text}`). The
+%% host validates the file and renders it inline.
 %% This clause must come before the generic `output(Text)` clause; it fails
 %% through for anything that is not a media reference.
 mi_call(output(Media), StateIn, StateIn) :-
@@ -7388,10 +7391,11 @@ mi_call(output(Media), StateIn, StateIn) :-
     get_dict(path, Dict, Path),
     (   get_dict(data, Dict, Data) -> true ; Data = "" ),
     (   get_dict(kind, Dict, Kind) -> true ; Kind = file ),
+    (   get_dict(caption, Dict, Caption) -> true ; Caption = "" ),
     get_session_id(SessionId),
     get_depth(StateIn, Depth),
     add_trace_entry(SessionId, media, media, [Path], Depth),
-    engine_yield(media(media{path: Path, mimeType: Mime, kind: Kind, data: Data})).
+    engine_yield(media(media{path: Path, mimeType: Mime, kind: Kind, data: Data, caption: Caption})).
 
 %% media_dict_keys(+Dict): a dict shaped like a media reference.
 media_dict_keys(Dict) :-
@@ -7431,6 +7435,37 @@ mi_call(agent_send(Target, Message, Receipt), StateIn, StateOut) :-
     ; throw(error(domain_error(agent_message,Message),agent_send/3)) ),
     dict_pairs(Message,_,Pairs), dict_pairs(Plain,_,Pairs),
     mi_call(exec(agent_send(target:To,message:Plain),Receipt),StateIn,StateOut).
+
+%% mi_call(output(html(Path, Caption)), +StateIn, -StateOut)
+%% Present a workspace HTML file as an interactive miniapp with a caption.
+mi_call(output(html(Path, Caption)), StateIn, StateIn) :-
+    nonvar(Path),
+    (   string(Path) -> HtmlPath = Path
+    ;   atom(Path) -> atom_string(Path, HtmlPath)
+    ;   fail
+    ),
+    (   var(Caption) -> HtmlCaption = ""
+    ;   string(Caption) -> HtmlCaption = Caption
+    ;   atom(Caption) -> atom_string(Caption, HtmlCaption)
+    ;   HtmlCaption = ""
+    ),
+    get_session_id(SessionId),
+    get_depth(StateIn, Depth),
+    add_trace_entry(SessionId, html, html, [HtmlPath], Depth),
+    !,
+    engine_yield(html(html{path: HtmlPath, caption: HtmlCaption})).
+
+%% mi_call(display_media(Path, Caption), +StateIn, -StateOut)
+%% Named alias for presenting an image/video inline; the host validates it.
+mi_call(display_media(Path, Caption), StateIn, StateOut) :-
+    !,
+    mi_call(output(media{path: Path, caption: Caption}), StateIn, StateOut).
+
+%% mi_call(display_html(Path, Caption), +StateIn, -StateOut)
+%% Named alias for presenting a workspace HTML miniapp inline.
+mi_call(display_html(Path, Caption), StateIn, StateOut) :-
+    !,
+    mi_call(output(html(Path, Caption)), StateIn, StateOut).
 
 %% mi_call(output(html(Path)), +StateIn, -StateOut)
 %% Present a workspace HTML file as an interactive miniapp.
@@ -8869,6 +8904,8 @@ is_mi_special_predicate(sleep(_)).
 is_mi_special_predicate(make_ref(_)).
 is_mi_special_predicate(now_ms(_)).
 is_mi_special_predicate(zone_offset(_,_,_)).
+is_mi_special_predicate(display_media(_,_)).
+is_mi_special_predicate(display_html(_,_)).
 is_mi_special_predicate(zone_date_time(_,_,_)).
 is_mi_special_predicate(local_date_time(_,_)).
 is_mi_special_predicate(serve(_,_)).

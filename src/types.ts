@@ -344,7 +344,7 @@ export interface DMLEvent extends FrameEventMeta {
   /** Which stream a diagnostic came from (only for Prolog diagnostics). */
   channel?: 'stdout' | 'stderr';
   /** Media produced by a step (path in the workspace, optional inline base64). */
-  media?: { path?: string; mimeType: string; data?: string; kind?: string };
+  media?: { path?: string; mimeType: string; data?: string; kind?: string; caption?: string };
   /** Workspace file reference; hosts must validate before serving and force attachment downloads. */
   download?: { path: string; name?: string; size?: number };
   /** A declared workflow's truthful, typed terminal result. */

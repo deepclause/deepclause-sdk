@@ -17,9 +17,16 @@ let server, chrome, socket;
 const tokens = ['Thinking ', 'through ', 'the ', 'request ', 'without ', 'line ', 'breaks.'];
 
 try {
-  await fs.writeFile(path.join(root, 'main.dml'),
-    'shell(_{kind:agent,system:"Render check",host_tools:[bash],tools:[],workflows:[]}).\n');
+  await fs.writeFile(path.join(root, 'main.dml'), [
+    'workflow(_{name:"Show",goal:"show",inputs:[],outputs:[]}).',
+    'show :- output(media{path:"pic.png",caption:"A generated chart"}), output(html("app/index.html")).',
+    'shell(_{kind:agent,system:"Render check",host_tools:[bash],tools:[],workflows:[_{name:"Show",goal:"show",inputs:[],outputs:[]}]}).',
+  ].join('\n') + '\n');
   await fs.writeFile(path.join(root, 'notes.txt'), 'attached body');
+  await fs.writeFile(path.join(root, 'pic.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==', 'base64'));
+  await fs.mkdir(path.join(root, 'app'));
+  await fs.writeFile(path.join(root, 'app', 'index.html'), '<link rel="stylesheet" href="style.css"><h1 id="mini">MINI APP READY</h1>');
+  await fs.writeFile(path.join(root, 'app', 'style.css'), 'h1{color:teal}');
 
   let step = 0;
   const requests = [];
@@ -79,8 +86,9 @@ try {
   await wait(() => evaluate(`typeof document.querySelector('#chat').onsubmit`), value => value === 'function', 'composer handlers');
 
   // Attach a workspace file through the real file input, then send a message.
-  await evaluate(`(()=>{const input=document.querySelector('#attach-input');const data=new DataTransfer();data.items.add(new File(['hello'],'notes.txt',{type:'text/plain'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
-  await wait(() => evaluate(`document.querySelector('#attachments .attachment-chip')?.textContent`), text => text?.includes('notes.txt'), 'attachment chip');
+  await evaluate(`(()=>{const input=document.querySelector('#attach-input');const data=new DataTransfer();data.items.add(new File([${JSON.stringify('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==')}].map(b64=>Uint8Array.from(atob(b64),c=>c.charCodeAt(0))),'chart.png',{type:'image/png'}));input.files=data.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+  await wait(() => evaluate(`document.querySelector('#attachments .attachment-chip')?.textContent`), text => text?.includes('chart.png'), 'attachment chip');
+  await wait(() => evaluate(`document.querySelector('#attachments .media-figure img')?.src`), value => Boolean(value), 'pending image preview');
   await evaluate(`document.querySelector('#message').value='Please run the long command';document.querySelector('#message').dispatchEvent(new Event('input'));document.querySelector('#chat').requestSubmit()`);
 
   // One pill per call: the model's Shell tool and the bash call it executes.
@@ -102,14 +110,31 @@ try {
   expect(reasoning === tokens.join(''), `reasoning text preserved: ${JSON.stringify(reasoning)}`);
 
   // The sent message shows its attachment, and the model saw the file list.
-  await wait(() => evaluate(`document.querySelector('#transcript .message.user .attachment-chip')?.textContent`), text => text?.includes('notes.txt'), 'sent attachment chip');
+  await wait(() => evaluate(`document.querySelector('#transcript .message.user .attachment-chip')?.textContent`), text => text?.includes('chart.png'), 'sent attachment chip');
+  await wait(() => evaluate(`document.querySelector('#transcript .message.user .media-figure img')?.src`), value => Boolean(value), 'inline image attachment');
   await wait(() => evaluate(`document.querySelector('#transcript')?.textContent`), text => text?.includes('Finished after the long output.'), 'final answer');
   const prompt = requests.map(item => item.messages.map(message => message.content).join('\n')).find(text => text.includes('Attached files'));
-  expect(/^- .*notes\.txt \(5 bytes\)$/m.test(prompt ?? ''), 'model received the attachment list');
+  expect(/^- .*chart\.png \(\d+ bytes\)$/m.test(prompt ?? ''), 'model received the attachment list');
 
+  const run = await api('workflows/Show/runs', { inputs: {} });
+  const end = Date.now() + 30000;
+  while (Date.now() < end) {
+    const view = await api(`sessions/${run.sessionId}`);
+    if (view.workflow?.finishedAt) break;
+    await sleep(150);
+  }
+  await evaluate(`sessionStorage.setItem('dc-serve-session', ${JSON.stringify(run.sessionId)}); location.reload()`);
+  await sleep(800);
+  await wait(() => evaluate(`document.querySelector('#transcript .media-figure img')?.src`), value => Boolean(value), 'inline media event');
+  await wait(() => evaluate(`document.querySelector('#transcript .html-block iframe')?.src`), value => Boolean(value), 'HTML miniapp iframe');
+  const frameSrc = await evaluate(`document.querySelector('#transcript .html-block iframe').src`);
+  const frame = await fetch(frameSrc);
+  expect(frame.status === 200 && (await frame.text()).includes('MINI APP READY'), 'HTML miniapp serves its entry');
+  const css = await fetch(frameSrc.replace(/\/$/, '') + '/style.css');
+  expect(css.status === 200 && (await css.text()).includes('teal'), 'HTML miniapp serves relative assets');
   const { data } = await call('Page.captureScreenshot', { format: 'png' });
   await fs.writeFile('/tmp/dc-render-check.png', Buffer.from(data, 'base64'));
-  console.log('PASS: one tool pill, elapsed meta, bash command/output with expand, single reasoning block without per-token newlines, attachment chip + prompt list. Screenshot: /tmp/dc-render-check.png');
+  console.log('PASS: one tool pill, elapsed meta, bash command/output with expand, single reasoning block without per-token newlines, image attachment preview + prompt list, inline media and HTML miniapp. Screenshot: /tmp/dc-render-check.png');
 } finally {
   socket?.close(); chrome?.kill('SIGKILL'); await server?.close();
   await fs.rm(profile, { recursive: true, force: true }); await fs.rm(root, { recursive: true, force: true });

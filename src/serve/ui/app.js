@@ -73,6 +73,9 @@ function renderPendingAttachments() {
   if (!pendingAttachments.length) { box.hidden = true; box.replaceChildren(); return; }
   box.hidden = false;
   box.replaceChildren(attachmentChips(pendingAttachments, { removable: true }));
+  for (const file of pendingAttachments) if (file.mimeType && /^(image|video)\//.test(file.mimeType)) {
+    box.append(mediaFigure(selected, { path: file.path, mimeType: file.mimeType, caption: file.name }, { compact: true }));
+  }
 }
 const scrollPositions = new Map();
 let restoreScroll = false;
@@ -389,6 +392,54 @@ function toolBadge(call) {
   return badge;
 }
 
+
+// ---- inline media and HTML mini-apps -------------------------------------
+async function mediaUrl(sessionId, path) {
+  const result = await api(`sessions/${sessionId}/media`, { path });
+  return result.url;
+}
+async function htmlUrl(sessionId, path) {
+  const result = await api(`sessions/${sessionId}/html`, { path });
+  return result.url;
+}
+function mediaFigure(sessionId, media, { compact = false } = {}) {
+  const figure = el('figure', undefined, compact ? 'media-figure compact' : 'media-figure');
+  const mime = String(media.mimeType || '');
+  const video = mime.startsWith('video/');
+  const node = el(video ? 'video' : 'img');
+  if (video) { node.controls = true; node.playsInline = true; node.preload = 'metadata'; }
+  node.alt = media.caption || media.path || 'media';
+  node.loading = 'lazy';
+  // Prefer a token URL (small events, Range for video); inline data is a fallback.
+  if (media.path) mediaUrl(sessionId, media.path)
+    .then(url => { node.src = url; })
+    .catch(error => { figure.replaceChildren(el('p', `Media unavailable: ${error.message}`, 'muted')); });
+  else if (media.data) node.src = `data:${mime || 'image/png'};base64,${media.data}`;
+  else return el('p', 'Media unavailable.', 'muted');
+  if (media.caption) figure.append(el('figcaption', media.caption, 'media-caption'));
+  figure.prepend(node);
+  node.onclick = () => {
+    if (video) return;
+    const view = el('div'); const big = el('img'); big.src = node.src; big.alt = node.alt;
+    view.append(big); modal(media.caption || 'Media', view, true);
+  };
+  return figure;
+}
+function htmlBlock(sessionId, html) {
+  const host = el('section', undefined, 'html-block');
+  const title = el('div', undefined, 'html-caption');
+  const frame = el('iframe');
+  frame.sandbox = 'allow-scripts'; frame.referrerPolicy = 'no-referrer'; frame.loading = 'lazy';
+  frame.title = html.caption || html.path || 'HTML miniapp';
+  const open = el('a', 'Open in new tab', 'html-open'); open.target = '_blank'; open.rel = 'noopener noreferrer';
+  title.append(el('span', html.caption || html.path || 'HTML miniapp'), open);
+  frame.src = 'about:blank';
+  host.append(title, frame);
+  htmlUrl(sessionId, html.path).then(url => { frame.src = url; open.href = url; })
+    .catch(error => { frame.replaceWith(el('p', `HTML unavailable: ${error.message}`, 'muted')); });
+  return host;
+}
+
 function renderTranscript() {
   const transcript = $('#transcript'); const session = current();
   const list = (events.get(selected) || []).filter(record => ['operation_started', 'runtime', 'diagram_finished', 'operation_finished', 'session_interrupted', 'session_continued'].includes(record.kind));
@@ -421,7 +472,12 @@ function renderTranscript() {
       if (op.kind === 'chat') {
         const node = el('article', undefined, 'message user');
         node.append(el('div', 'You', 'message-label'), el('div', op.text, 'bubble'));
-        if (op.attachments?.length) node.append(attachmentChips(op.attachments));
+        if (op.attachments?.length) {
+          node.append(attachmentChips(op.attachments));
+          for (const file of op.attachments) if (file.mimeType && /^(image|video)\//.test(file.mimeType)) {
+            node.append(mediaFigure(record.sessionId || selected, { path: file.path, mimeType: file.mimeType, caption: file.name }, { compact: true }));
+          }
+        }
         nodes.push(node);
       }
       else { const node = el('div', undefined, 'operation-card'); const title = el('div', undefined, 'operation-title'); title.append(icon('play'), el('span', op.kind === 'workflow' ? op.name : op.kind === 'inbox' ? 'Background delivery' : 'Resume suspension')); node.append(title); if (op.inputs && Object.keys(op.inputs).length) node.append(el('pre', JSON.stringify(op.inputs, null, 2))); nodes.push(node); }
@@ -437,6 +493,8 @@ function renderTranscript() {
         node.append(el('div', `Background message · ${message.sender?.name || 'subagent'}`, 'message-label'), markdown(message.text)); nodes.push(node);
       }
       else if (event.type === 'agent_inbox') { /* Status is rendered beside the controls. */ }
+      else if (event.type === 'media') { flush(); nodes.push(mediaFigure(record.sessionId || selected, event.media ?? event)); }
+      else if (event.type === 'html') { flush(); nodes.push(htmlBlock(record.sessionId || selected, event.html ?? event)); }
       else if (event.type === 'download' && event.download) { const key=JSON.stringify([record.operationId || record.seq,event.download.path]);if(downloaded.has(key))continue;downloaded.add(key);flush();nodes.push(fileRibbon(event.download)); }
       else if (event.type === 'workflow_result') { flush(); nodes.push(workflowResult(event.workflow)); }
       else if (['answer', 'output'].includes(event.type)) { flush(); if (event.content && !(event.type === 'answer' && event.content === lastStream)) nodes.push(assistantMessage(event.content, event.type === 'output' ? 'Output' : 'DeepClause')); lastStream = undefined; }
@@ -1030,7 +1088,8 @@ $('#attach-input').onchange = async () => {
     try {
       $('#attach').disabled = true;
       const uploaded = await uploadFile(file);
-      pendingAttachments.push({ path: uploaded.path, name: uploaded.name || file.name, size: uploaded.size ?? file.size });
+      pendingAttachments.push({ path: uploaded.path, name: uploaded.name || file.name, size: uploaded.size ?? file.size,
+        ...(/^(image|video)\//.test(file.type) ? { mimeType: file.type } : {}) });
       renderPendingAttachments();
     } catch (error) { showError(error); }
     finally { $('#attach').disabled = false; }

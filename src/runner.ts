@@ -633,14 +633,21 @@ export class DMLRunner {
             kind: typeof payload.kind === 'string' ? payload.kind : undefined,
             data: typeof payload.data === 'string' && payload.data ? payload.data : undefined,
           };
-          const resolved = await resolveMedia(options.workspacePath ?? process.cwd(), media);
+          const caption = typeof payload.caption === 'string' && payload.caption ? payload.caption : undefined;
+          // Images may be inlined as PNG for text UIs; videos and audio are
+          // served by path (a host issues a short-lived URL) rather than
+          // base64 in every event.
+          const resolved = media.mimeType.startsWith('image/')
+            ? await resolveMedia(options.workspacePath ?? process.cwd(), media)
+            : undefined;
           yield {
             type: 'media',
             media: {
               path: media.path,
               mimeType: media.mimeType,
               kind: media.kind,
-              data: resolved?.pngBase64,
+              data: resolved?.pngBase64 ?? media.data,
+              ...(caption ? { caption } : {}),
             },
           };
           break;
@@ -656,7 +663,8 @@ export class DMLRunner {
           const payload = (step.payload ?? {}) as Record<string, unknown>;
           yield {
             type: 'html',
-            html: { path: typeof payload.path === 'string' ? payload.path : '' },
+            html: { path: typeof payload.path === 'string' ? payload.path : '',
+              ...(typeof payload.caption === 'string' && payload.caption ? { caption: payload.caption } : {}) },
           };
           break;
         }

@@ -65,6 +65,38 @@ The conversation renders the runtime's events rather than replaying prose:
 `npm run smoke:render` checks all of this in headless Chrome with a scripted
 model (no credentials).
 
+### Inline media and HTML mini-apps
+
+DML can present a visual result instead of prose:
+
+```prolog
+display_media("charts/revenue.png", "Revenue by month").
+display_html("app/index.html", "Coverage explorer").
+% equivalent: output(media{path: "charts/revenue.png", caption: "Revenue"}).
+```
+
+The Work UI renders these inline: images as a figure (click to enlarge), video
+with controls and Range seeking, HTML in a sandboxed iframe with a caption and
+“open in new tab”. The harness exposes the same as **ShowMedia**/**ShowHtml**
+tools.
+
+**Media** is served from `POST /api/sessions/{id}/media` (workspace file) which
+returns a short-lived, path-bound URL. `GET /api/media/{token}` serves the bytes
+with the correct `content-type`, `Range` support, `nosniff`, no-store and a
+CSP that forbids framing by other origins. Images are limited to 16 MiB, video
+to 64 MiB; other file types return 415 and stay downloads. The Work bearer is
+never placed in an `<img src>`, so it cannot leak through logs or referrers.
+
+**HTML** is served from `POST /api/sessions/{id}/html` as a directory-scoped
+token URL: `GET /api/html/{token}/{asset}` serves the entry document and any
+relative asset under that file's directory (symlink- and traversal-guarded,
+8 MiB per file). The iframe uses `sandbox="allow-scripts"` and the response CSP
+adds `sandbox allow-scripts`, `frame-src 'none'`, `form-action 'none'` and
+`frame-ancestors <work origin>`; it gets an opaque origin, so it cannot read the
+Work UI, its token or storage. Root-absolute asset paths do not resolve — HTML
+mini-apps use relative assets. Arbitrary URLs are not accepted; VM app previews
+keep using the existing Apps flow.
+
 ### Model and reasoning settings
 
 Three layers can set the model, and two can set reasoning. They compose in this
