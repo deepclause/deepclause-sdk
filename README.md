@@ -6,6 +6,12 @@
 
 Follow us on [X (@hilbertshelper)](https://x.com/hilbertshelper) · Blog: [deepclause.substack.com](https://deepclause.substack.com)
 
+**Example harness:** [deepclause-harness](https://github.com/deepclause/deepclause-harness) — a ready-to-run Work agent with 15 typed workflows (documents, CSV/CLP, git review, image understanding, retrieval, Agent messaging):
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/deepclause/deepclause-harness/main/scripts/install.sh | bash
+```
+
 DeepClause is a **Prolog-based runtime for self-modifying agent harnesses**. A
 harness created with DeepClause is a self contained library in the form of a **DML** module. DML (DeepClause Meta Language) is a Prolog DSL with added functionality for LLM model calls, semantic
 judgments (Jev-type models), and constraints. An LLM agent embedded in the runtime reads, extends, and tests code in a live module a turn by
