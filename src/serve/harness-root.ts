@@ -1,7 +1,7 @@
 import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 
-const SKIP = new Set(['serve', 'repl', 'artifacts', 'uploads', 'tests', '__pycache__', '.git', 'node_modules', '.deepclause']);
+const SKIP = new Set(['serve', 'repl', 'artifacts', 'uploads', 'tests', '__pycache__', '.git', 'node_modules', '.deepclause', 'agent.dml']);
 const MAX_FILES = 512;
 const MAX_BYTES = 32 * 1024 * 1024;
 
