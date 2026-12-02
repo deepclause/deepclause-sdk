@@ -20,6 +20,7 @@ import {EXAMPLE_AGENT_NAME, EXAMPLE_AGENT_SUMMARY, EXAMPLE_AGENT_INSTRUCTIONS} f
 import {loadDeploymentBundles,type DeploymentBundle} from './workflow-bundles.js';
 import { WorkflowCatalog, workflowId, workflowSeed, type WorkflowDraft } from './workflows.js';
 import { WorkflowScheduler, type Schedule } from './schedules.js';
+import { provisionHarnessRoot } from './harness-root.js';
 import { validateAgentMessage } from '../repl/agent-inbox.js';
 import {broadcastToRecipients} from './agent-broadcast.js';
 
@@ -27,6 +28,8 @@ export interface ServeOptions extends Omit<SessionOptions, 'stateDir' | 'harness
   file?: string;
   harness?: string;
   stateDir?: string;
+  /** Directory containing harness.dml (or .pi/deepclause/harness.dml) to provision into a clean workspace. */
+  harnessRoot?: string;
   host?: string;
   /** Hostname for per-app preview origins when previews are served remotely. */
   previewHost?: string | true;
@@ -121,6 +124,8 @@ export async function startServe(options: ServeOptions) {
   if (options.allowPreviews && remoteWorkOrigin && ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(previewHostname ?? '')) {
     options.onDiagnostic?.('App previews use a loopback preview host: only a browser running on this machine can open them. Use --preview-host <name the browser uses> (for example the --public-url hostname).');
   }
+  if (options.harnessRoot && options.harness) throw new Error('Choose --harness-root or --harness [name], not both');
+  if (options.harnessRoot) await provisionHarnessRoot(options.harnessRoot, workspace);
   const token = options.token ?? randomBytes(32).toString('base64url');
   const redactions = [token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), ...(options.redactions ?? [])];
   for (const pattern of redactions) new RegExp(pattern, 'g'); // Validate before acquiring state ownership.

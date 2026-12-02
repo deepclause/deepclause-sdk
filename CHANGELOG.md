@@ -16,6 +16,9 @@
   chips, sends `attachments` on the chat operation (five files, 25 MiB), records
   them in history and gives the model an explicit *untrusted data* block; images
   and video render inline in the sent message.
+- **`serve --harness-root`.** A clean workspace can be provisioned from an
+  external harness deployment directory (`harness.dml` plus linked assets). An
+  existing deployment is never overwritten and source serve state is skipped.
 - **Tool and reasoning rendering.** One pill per tool call with a running
   spinner and live elapsed time, bash command plus capped stdout/stderr with
   “Show all”, and one streamed reasoning block instead of per-chunk lines.

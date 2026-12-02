@@ -97,6 +97,25 @@ Work UI, its token or storage. Root-absolute asset paths do not resolve — HTML
 mini-apps use relative assets. Arbitrary URLs are not accepted; VM app previews
 keep using the existing Apps flow.
 
+### Clean workspaces (`--harness-root`)
+
+`deepclause serve <file> --workspace <dir>` normally requires the harness and its
+linked assets to live under the workspace. To run the Agent in a clean workspace
+without copying files by hand, point `--harness-root` at the deployment directory
+(the one containing `harness.dml`, or a repository root holding
+`.pi/deepclause/harness.dml`):
+
+```bash
+deepclause serve .pi/deepclause/harness.dml --workspace ~/agent-workspace \
+  --harness-root ~/.deepclause/harness/.pi/deepclause
+```
+
+Serve provisions `<workspace>/.pi/deepclause/` once (skipping `serve/`, `repl/`,
+`tests`, caches), refuses to overwrite an existing deployment or an unrelated
+non-empty `.pi/deepclause`, and keeps all state, history and published workflow
+assets inside the workspace. The harness launcher (`deepclause-harness start`)
+uses this automatically and additionally syncs managed files with a manifest.
+
 ### Model and reasoning settings
 
 Three layers can set the model, and two can set reasoning. They compose in this

@@ -17,6 +17,7 @@ export function registerServeCommand(program: Command): void {
     .option('--harness [name]', 'Stored SDK harness (default: main; .deepclause/repl, then .pi/deepclause/repl)')
     .option('--workspace <path>', 'Workspace root', '.')
     .option('--state-dir <path>', 'Workspace-relative private serve state', '.pi/deepclause/serve')
+    .option('--harness-root <path>', 'Provision a clean workspace from this harness deployment directory')
     .option('--host <host>', 'Bind IP or hostname (use 0.0.0.0 for all IPv4 interfaces)', '127.0.0.1')
     .option('--port <port>', 'HTTP port', '8080')
     .option('--public-url <url>', 'Canonical external origin (required on non-loopback unless both request checks are disabled)')
@@ -79,7 +80,7 @@ export function registerServeCommand(program: Command): void {
           });
           modelResolver = new EnvModelResolver(provider);
         }
-        const serve = await startServe({ file, harness, workspace, stateDir: args.stateDir,
+        const serve = await startServe({ file, harness, workspace, stateDir: args.stateDir, harnessRoot: args.harnessRoot,
           host: args.host, port, publicUrl: args.publicUrl, hostCheck: args.hostCheck, originCheck: args.originCheck,
           token, backend, model, provider, contextWindow, modelResolver,
           tools, sandbox: args.sandbox, network: args.allowNetwork ?? false, allowPreviews: args.allowPreviews, previewHost: args.previewHost, requireSandbox: args.requireSandbox,
