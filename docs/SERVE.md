@@ -97,7 +97,7 @@ Work UI, its token or storage. Root-absolute asset paths do not resolve — HTML
 mini-apps use relative assets. Arbitrary URLs are not accepted; VM app previews
 keep using the existing Apps flow.
 
-### Clean workspaces (`--harness-root`)
+### Clean workspaces (`--harness-root`, SDK 0.7.2+)
 
 `deepclause serve <file> --workspace <dir>` normally requires the harness and its
 linked assets to live under the workspace. To run the Agent in a clean workspace
